@@ -31,7 +31,9 @@ constexpr uint8_t kCmdLutKw = 0x22;
 constexpr uint8_t kCmdLutWk = 0x23;
 constexpr uint8_t kCmdLutKk = 0x24;
 
-constexpr int kSpiClockHz = 20 * 1000 * 1000;
+// Match the known-good Seeed_GFX UC8179 setup. Bulk transfers still bounce
+// through scratch_ because SPI DMA cannot read the PSRAM frame buffers.
+constexpr int kSpiClockHz = 10 * 1000 * 1000;
 constexpr int kBusyTimeoutMs = 20000;
 constexpr int kRefreshCoalesceMs = 50;
 // A partial refresh leaves faint ghosts behind; force a full one periodically.
@@ -225,9 +227,10 @@ void Epaper75Display::HardReset() {
     gpio_set_level(pins_.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(20));
     gpio_set_level(pins_.rst, 0);
-    vTaskDelay(pdMS_TO_TICKS(2));
+    vTaskDelay(pdMS_TO_TICKS(10));
     gpio_set_level(pins_.rst, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ESP_LOGI(TAG, "reset released, BUSY=%d", gpio_get_level(pins_.busy));
 }
 
 void Epaper75Display::PanelInit() {
@@ -360,9 +363,12 @@ void Epaper75Display::SendBytes(const uint8_t* data, size_t size) {
         if (chunk > sizeof(scratch_)) {
             chunk = sizeof(scratch_);
         }
+        // page_/frame_/tx_frame_ live in PSRAM. The SPI DMA engine requires an
+        // internal-SRAM source, so stage every burst through scratch_.
+        memcpy(scratch_, data + offset, chunk);
         spi_transaction_t transaction = {};
         transaction.length = 8 * chunk;
-        transaction.tx_buffer = data + offset;
+        transaction.tx_buffer = scratch_;
         ESP_ERROR_CHECK(spi_device_polling_transmit(spi_, &transaction));
         offset += chunk;
     }
@@ -392,6 +398,23 @@ void Epaper75Display::PushFrame(const uint8_t* frame) {
         HardReset();
         InitGoodDisplayPanel();
     }
+
+    // Seeed_GFX's UC8179 path programs the physical 800x480 window before
+    // every update, even though the controller defaults to the full panel.
+    SendCommand(kCmdVcomAndDataInterval);
+    SendData(0xA9);
+    SendData(0x07);
+    SendCommand(kCmdPartialIn);
+    SendCommand(kCmdPartialWindow);
+    SendData(0x00);
+    SendData(0x00);
+    SendData(0x03);
+    SendData(0x1E);
+    SendData(0x00);
+    SendData(0x00);
+    SendData(0x01);
+    SendData(0xDE);
+    SendData(0x01);
 
     // Match the waveform used by the known-good Good Display/Seeed_GFX driver:
     // both RAM windows receive the same 0=black, 1=white frame.
