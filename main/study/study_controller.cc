@@ -28,6 +28,11 @@ constexpr int kRetryDelayUs = 30LL * 1000 * 1000;
 // One dictation round takes the backend's daily limit.
 constexpr int kDictationMaxItems = 25;
 constexpr char kHomePageUrl[] = "/api/eink/dashboard";
+constexpr char kVocabPagePrefix[] = "/api/eink/vocab/page";
+
+bool AllowsPartialRefresh(const std::string& url) {
+    return url.rfind(kVocabPagePrefix, 0) == 0;
+}
 
 }  // namespace
 
@@ -622,7 +627,7 @@ void StudyController::Handle(CommandMessage& message) {
             server_page_url_ = url;
             server_page_etag_ = response_etag;
             if (sink_ != nullptr) {
-                if (!sink_->ShowPage(frame_)) {
+                if (!sink_->ShowPage(frame_, AllowsPartialRefresh(url))) {
                     ESP_LOGE(TAG, "server page %s could not be queued for display", url.c_str());
                     break;
                 }
@@ -694,13 +699,13 @@ void StudyController::LoadCurrentPage() {
 
     std::string error;
     std::string response_etag;
+    const std::string page_url = item.UrlFor(mode);
     int result =
-        StudyClient::GetInstance().FetchPage(item.UrlFor(mode), etag, frame_, response_etag, error);
+        StudyClient::GetInstance().FetchPage(page_url, etag, frame_, response_etag, error);
 
     // A 304 only helps when the frame on the panel is still the same page.
     if (result == 0 && !same_page) {
-        result = StudyClient::GetInstance().FetchPage(item.UrlFor(mode), "", frame_, response_etag,
-                                                      error);
+        result = StudyClient::GetInstance().FetchPage(page_url, "", frame_, response_etag, error);
     }
 
     if (result < 0) {
@@ -726,7 +731,7 @@ void StudyController::LoadCurrentPage() {
     }
 
     if (sink_ != nullptr) {
-        sink_->ShowPage(frame_);
+        sink_->ShowPage(frame_, AllowsPartialRefresh(page_url));
         char status[24];
         snprintf(status, sizeof(status), "%d/%d %s", position, total, mode == "answer" ? "A" : "Q");
         sink_->ShowStatus(status);

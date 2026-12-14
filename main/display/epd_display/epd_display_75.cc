@@ -4,6 +4,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -168,6 +169,9 @@ void Epaper75Display::Initialize() {
     memset(page_, 0xFF, kFrameBytes);
     FillFrame(0xFF);
     PushFrame(frame_);
+    memcpy(tx_frame_, frame_, kFrameBytes);
+    page_dirty_ = false;
+    have_displayed_frame_ = true;
 
     refresh_sem_ = xSemaphoreCreateBinary();
     if (refresh_sem_ == nullptr) {
@@ -314,6 +318,20 @@ void Epaper75Display::InitGoodDisplayPanel() {
     ESP_LOGI(TAG, "Good Display LUT waveform loaded");
 }
 
+void Epaper75Display::InitPartialPanel() {
+    // Seeed_GFX's UC8179 partial wake-up sequence. The controller retains the
+    // slow full-refresh frame in RAM while this faster waveform handles updates.
+    SendCommand(kCmdPanelSetting);
+    SendData(0x1F);
+    SendCommand(kCmdPowerOn);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    WaitBusy("partial power on");
+    SendCommand(0xE0);
+    SendData(0x02);
+    SendCommand(0xE5);
+    SendData(0x6E);
+}
+
 void Epaper75Display::LoadGoodDisplayLut() {
     const struct {
         uint8_t command;
@@ -434,7 +452,9 @@ void Epaper75Display::FillFrame(uint8_t value) {
     memset(frame_, value, kFrameBytes);
 }
 
-bool Epaper75Display::ShowPage(const uint8_t* frame) {
+bool Epaper75Display::ShowPage(const uint8_t* frame) { return ShowPage(frame, false); }
+
+bool Epaper75Display::ShowPage(const uint8_t* frame, bool allow_partial) {
     if (!initialized_ || frame == nullptr) {
         ESP_LOGE(TAG, "ShowPage called before initialize or with a null frame");
         return false;
@@ -445,7 +465,8 @@ bool Epaper75Display::ShowPage(const uint8_t* frame) {
         memcpy(page_, frame, kFrameBytes);
         ComposeLocked();
         dirty_ = true;
-        page_dirty_ = true;
+        page_dirty_ = !allow_partial || !partial_refresh_enabled_ || !have_displayed_frame_ ||
+                      page_dirty_;
     }
     RequestRefresh();
     return true;
@@ -614,18 +635,26 @@ void Epaper75Display::RefreshTask() {
 
         bool should_push = false;
         bool full_refresh = true;
-        bool reinit_panel = false;
+        int x1 = 0;
+        int y1 = 0;
+        int x2 = 0;
+        int y2 = 0;
         {
             std::lock_guard<std::timed_mutex> guard(mutex_);
             if (dirty_ && tx_frame_ != nullptr) {
-                memcpy(tx_frame_, frame_, kFrameBytes);
                 dirty_ = false;
 
                 full_refresh = page_dirty_ || !partial_refresh_enabled_ ||
+                               !have_displayed_frame_ ||
                                partials_since_full_ >= kMaxPartialsBeforeFull;
-                // Leave partial mode through a clean re-init before a full push.
-                reinit_panel = full_refresh && partials_since_full_ > 0;
                 page_dirty_ = false;
+
+                if (!full_refresh &&
+                    !FindDirtyRect(frame_, tx_frame_, &x1, &y1, &x2, &y2)) {
+                    continue;
+                }
+
+                memcpy(tx_frame_, frame_, kFrameBytes);
                 if (full_refresh) {
                     partials_since_full_ = 0;
                 } else {
@@ -637,13 +666,10 @@ void Epaper75Display::RefreshTask() {
         if (!should_push) {
             continue;
         }
-        if (reinit_panel) {
-            PanelInit();
-        }
         if (full_refresh) {
             PushFrame(tx_frame_);
         } else {
-            PushPartialStrip(tx_frame_);
+            PushPartialRegion(tx_frame_, x1, y1, x2, y2);
         }
     }
 }
@@ -657,58 +683,84 @@ void Epaper75Display::SetPartialRefreshEnabled(bool enabled) {
     ESP_LOGI(TAG, "partial refresh %s", enabled ? "enabled" : "disabled");
 }
 
-void Epaper75Display::PushPartialStrip(const uint8_t* frame) {
-    // Window that covers exactly the local status strip.
-    constexpr int kXStart = 620;
-    constexpr int kXEnd = 793;  // exclusive
-    constexpr int kYStart = 440;
-    constexpr int kYEnd = 477;  // exclusive
-    constexpr int kWindowWidth = kXEnd - kXStart;
-    constexpr int kRowBytes = (kWindowWidth + 7) / 8;
-    constexpr int kRows = kYEnd - kYStart;
+bool Epaper75Display::FindDirtyRect(const uint8_t* current, const uint8_t* previous, int* x1, int* y1,
+                                    int* x2, int* y2) const {
+    int min_byte = kStride;
+    int max_byte = -1;
+    int min_row = kHeight;
+    int max_row = -1;
 
+    for (int y = 0; y < kHeight; ++y) {
+        const int row = y * kStride;
+        for (int byte = 0; byte < kStride; ++byte) {
+            if (current[row + byte] == previous[row + byte]) {
+                continue;
+            }
+            min_byte = std::min(min_byte, byte);
+            max_byte = std::max(max_byte, byte);
+            min_row = std::min(min_row, y);
+            max_row = std::max(max_row, y);
+        }
+    }
+
+    if (max_row < 0) {
+        return false;
+    }
+    *x1 = min_byte * 8;
+    *y1 = min_row;
+    *x2 = (max_byte + 1) * 8 - 1;
+    *y2 = max_row;
+    return true;
+}
+
+void Epaper75Display::SetPartialWindow(int x1, int y1, int x2, int y2) {
     SendCommand(kCmdVcomAndDataInterval);
     SendData(0xA9);
     SendData(0x07);
 
     SendCommand(kCmdPartialIn);  // 0x91: enter partial mode
     SendCommand(kCmdPartialWindow);
-    SendData(static_cast<uint8_t>((kXStart >> 8) & 0xFF));
-    SendData(static_cast<uint8_t>(kXStart & 0xFF));
-    SendData(static_cast<uint8_t>((kXEnd >> 8) & 0xFF));
-    SendData(static_cast<uint8_t>((kXEnd % 256) - 1));
-    SendData(static_cast<uint8_t>((kYStart >> 8) & 0xFF));
-    SendData(static_cast<uint8_t>(kYStart & 0xFF));
-    SendData(static_cast<uint8_t>((kYEnd >> 8) & 0xFF));
-    SendData(static_cast<uint8_t>((kYEnd % 256) - 1));
+    SendData(static_cast<uint8_t>((x1 >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>(x1 & 0xFF));
+    SendData(static_cast<uint8_t>(((x2 - 1) >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>((x2 - 1) & 0xFF));
+    SendData(static_cast<uint8_t>((y1 >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>(y1 & 0xFF));
+    SendData(static_cast<uint8_t>(((y2 - 1) >> 8) & 0xFF));
+    SendData(static_cast<uint8_t>((y2 - 1) & 0xFF));
     SendData(0x01);
+}
 
-    // Same polarity as the full-page 0x13 transfer: 1 = black, 0 = white.
-    // If the strip ever comes out inverted, flip this comparison first.
+void Epaper75Display::PushPartialRegion(const uint8_t* frame, int x1, int y1, int x2, int y2) {
+    x1 = std::max(0, x1) & ~7;
+    y1 = std::max(0, y1);
+    x2 = std::min(kWidth, x2 + 1);
+    y2 = std::min(kHeight, y2 + 1);
+    if (x2 <= x1 || y2 <= y1) {
+        return;
+    }
+
+    HardReset();
+    WaitBusy("partial reset");
+    InitPartialPanel();
+    SetPartialWindow(x1, y1, x2 - 1, y2 - 1);
+
+    // The panel keeps the previous full frame in its old RAM window; 0x13 is
+    // the new image. Frames use 1 = white, 0 = black, so no bit inversion.
     SendCommand(kCmdDataStartTransmission2);
-    for (int row = 0; row < kRows; row++) {
-        const int y = kYStart + row;
-        for (int byte = 0; byte < kRowBytes; byte++) {
-            uint8_t value = 0;
-            for (int bit = 0; bit < 8; bit++) {
-                const int x = kXStart + byte * 8 + bit;
-                if (x >= kXEnd) {
-                    continue;
-                }
-                const int index = y * kStride + (x >> 3);
-                const bool white = (frame[index] & (0x80 >> (x & 0x07))) != 0;
-                if (!white) {
-                    value |= static_cast<uint8_t>(0x80 >> bit);
-                }
-            }
-            scratch_[byte] = value;
-        }
-        SendBytes(scratch_, kRowBytes);
+    const int start_byte = x1 >> 3;
+    const int row_bytes = (x2 - x1) >> 3;
+    for (int y = y1; y < y2; ++y) {
+        memcpy(scratch_, frame + y * kStride + start_byte, row_bytes);
+        // scratch_ is internal SRAM, so bulk DMA here is safe and reuses the
+        // same high-speed path as a full refresh.
+        SendBytes(scratch_, row_bytes);
     }
 
     SendCommand(kCmdDisplayRefresh);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(1));
     WaitBusy("partial");
+    ESP_LOGI(TAG, "partial refresh complete: x=%d..%d y=%d..%d", x1, x2 - 1, y1, y2 - 1);
 }
 
 void Epaper75Display::SetStatus(const char* status) {

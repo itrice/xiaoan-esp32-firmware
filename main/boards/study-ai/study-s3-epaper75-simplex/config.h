@@ -48,10 +48,10 @@
 // opposite way round the first refresh will time out after 20 s and log
 // "BUSY stayed asserted"; set this to 0 then.
 #define EPD_BUSY_ACTIVE_LOW 1
-// Window refresh for the local status strip. Keep off until the partial
-// sequence has been validated on the actual panel: a wrong polarity shows up as
-// an inverted strip, not as a boot failure.
-#define EPD_ENABLE_PARTIAL_REFRESH 0
+// Fast waveform only for consecutive Chinese/English vocabulary pages and
+// small status-strip updates. Dashboard and math pages always force a full
+// refresh; the display driver also schedules a full cleanup every 15 partials.
+#define EPD_ENABLE_PARTIAL_REFRESH 1
 
 // ---------------------------------------------------------------------------
 // Buttons: only the on-board BOOT key is wired. GPIO4/5/6 belong to the
