@@ -103,7 +103,7 @@ notifying / upgrading 等**语音链路状态**。**「学习模式」不是设�
 | 板型 | 目录 | 显示 | 音频 | 定位 |
 |---|---|---|---|---|
 | `study-epaper-75` | `study-ai/study-s3-epaper75` | 7.5" UC8179 800×480 | INMP441 + MAX98357A（共用 I2S） | 自制面包板 |
-| `study-epaper-75-simplex` | `study-ai/study-s3-epaper75-simplex` | 同款 800×480 | 同款器件，两路 I2S（沿用 TFT 接线） | 现有 TFT 板只换屏，BUSY=GPIO14 |
+| `study-epaper-75-simplex` | `study-ai/study-s3-epaper75-simplex` | 同款 800×480 | 同款器件，两路 I2S（MIC 移至 GPIO47/21/1） | 现有 TFT 板只换屏，BUSY=GPIO14 |
 | `reterminal-e1001` | `study-ai/reterminal-e1001` | 同款 800×480，32MB Flash | 板载 PDM 麦 + 外接功放 | 成品机 |
 | `study-tft-18` | `study-ai/study-s3-tft18` | 1.8" 128×160 ST7735 | INMP441 + MAX98357A | 过渡验证，不画整页 |
 

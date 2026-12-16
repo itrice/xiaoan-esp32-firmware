@@ -1,8 +1,8 @@
 # Student Study AI — 7.5 寸墨水屏 + 现有 TFT 音频接线（ESP32-S3 N16R8）
 
-在**不重接音频线**的前提下，把 1.8 寸 TFT 换成 7.5 寸墨水屏的变体：学习会话、后端
-客户端、MCP 工具、番茄钟全部与 `study-ai/study-s3-tft18`、`study-ai/study-s3-epaper75`
-共用 `main/study/` 代码，只改显示与引脚。
+把 1.8 寸 TFT 换成 7.5 寸墨水屏的变体，并把 INMP441 麦克风改接到排针另一侧：
+学习会话、后端客户端、MCP 工具、番茄钟全部与 `study-ai/study-s3-tft18`、
+`study-ai/study-s3-epaper75` 共用 `main/study/` 代码。
 
 - 板级标识：`type = study-epaper-75-simplex`，`manufacturer = study-ai`
 - 目标芯片：`esp32s3`，16MB Flash + 8MB OPI PSRAM
@@ -12,20 +12,20 @@
 > I2S 功放的 DIN。引脚不同就是不同硬件，必须用新的板身份，否则 OTA 可能把另一套
 > 接线的固件推过来。
 
-## 音频：保持现有接法，不用动线
+## 音频接线
 
 | 外设 | 外设引脚 | ESP32-S3 | 说明 |
 |---|---|---|---|
-| INMP441 | WS | GPIO4 | 独立 I2S 总线（simplex） |
-| INMP441 | SCK | GPIO5 | |
-| INMP441 | SD | GPIO6 | 麦克风数据输入 |
+| INMP441 | WS | GPIO47 | 独立 I2S 总线（simplex） |
+| INMP441 | SCK | GPIO21 | |
+| INMP441 | SD | GPIO1 | 麦克风数据输入（GPIO19/20 被 USB Serial/JTAG 占用） |
 | INMP441 | L/R | GND | 选择左声道 |
 | MAX98357A | BCLK | GPIO15 | 独立 I2S 总线 |
 | MAX98357A | LRC | GPIO16 | |
 | MAX98357A | DIN | GPIO7 | 功放数据输出 |
 | MAX98357A | SD | 悬空 | 留空即常开 |
 
-与 TFT 版完全一致，`NoAudioCodecSimplex` 两路 I2S。
+功放仍用原 TFT 版引脚；麦克风已移到 GPIO47/21/1。`NoAudioCodecSimplex` 两路 I2S。
 
 ## 墨水屏：8 pin（3V3 / GND / SDI / SCK / CS / D/C / RES / BUSY）
 
@@ -40,9 +40,9 @@
 | RES | GPIO8 | 复位，低有效 |
 | BUSY | **GPIO14** | 刷新期间为**低电平** |
 
-**和 `study-s3-epaper75` 唯一的引脚差异是 BUSY：GPIO7 → GPIO14。** 其余六根线与那块
-板一致。GPIO14 在这套面包板上是空着的（GPIO26–37 属于 Flash/PSRAM，GPIO19/20 是 USB，
-GPIO43/44 是串口）。
+**和 `study-s3-epaper75` 唯一的显示引脚差异是 BUSY：GPIO7 → GPIO14。** 其余六根线与
+那块板一致。GPIO14 在这套面包板上是空着的（GPIO26–37 属于 Flash/PSRAM，GPIO19/20 是
+USB Serial/JTAG，GPIO43/44 是串口）。
 
 > BUSY 极性按 7.5 寸 UC8179 官方时序：忙时输出低。若你的批次相反，第一次刷新会卡到
 > 20 秒超时并打印 `BUSY stayed asserted`，把 `config.h` 里的 `EPD_BUSY_ACTIVE_LOW`
@@ -54,7 +54,7 @@ GPIO43/44 是串口）。
 |---|---|---|
 | BOOT（板载） | GPIO0 | 启动阶段进入配网；运行中切换对话；学习模式中上报「下一个」 |
 
-只有 BOOT 一个键（GPIO4/5/6 是麦克风）。翻页、答案切换、番茄钟都走语音（MCP 工具）。
+只有 BOOT 一个键。翻页、答案切换、番茄钟都走语音（MCP 工具）。
 
 ## 屏幕内容
 

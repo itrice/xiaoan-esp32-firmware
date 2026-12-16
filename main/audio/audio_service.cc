@@ -180,7 +180,6 @@ void AudioService::Stop() {
     {
         std::lock_guard<std::mutex> lock(audio_queue_mutex_);
         ++playback_generation_;
-        input_restart_pending_.store(false);
         audio_encode_queue_.clear();
         audio_decode_queue_.clear();
         audio_playback_queue_.clear();
@@ -191,47 +190,6 @@ void AudioService::Stop() {
     if (notify_drained && callbacks_.on_playback_drained) {
         callbacks_.on_playback_drained();
     }
-}
-
-void AudioService::RequestInputRestart() {
-    if (input_restart_pending_.load() || service_stopped_.load()) {
-        return;
-    }
-    input_restart_pending_.store(true);
-    ESP_LOGW(TAG, "audio input stuck at full scale, deferring RX restart until playback is idle");
-}
-
-bool AudioService::RestartInputWhenIdle() {
-    if (!input_restart_pending_.load() || codec_ == nullptr || service_stopped_.load()) {
-        return false;
-    }
-
-    // Keep the output task from starting between the idle check and this
-    // transition. At this point no audible block is in flight.
-    std::unique_lock<std::mutex> lock(audio_queue_mutex_);
-    if (!input_restart_pending_.load() || !IsPlaybackDrainedLocked()) {
-        return false;
-    }
-    input_restart_pending_.store(false);
-
-    const bool output_was_enabled = codec_->output_enabled();
-    const bool duplex = codec_->duplex();
-
-    // Stop both directions before changing the RX hardware. On duplex codecs
-    // TX also supplies the shared clock, so restore it before enabling RX.
-    codec_->EnableInput(false);
-    if (output_was_enabled) {
-        codec_->EnableOutput(false);
-    }
-    vTaskDelay(pdMS_TO_TICKS(30));
-    if (duplex) {
-        codec_->EnableOutput(true);
-    }
-    codec_->EnableInput(true);
-    lock.unlock();
-
-    ESP_LOGW(TAG, "audio input RX restarted after playback drained");
-    return true;
 }
 
 bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples) {
@@ -269,30 +227,6 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     /* Update the last input time */
     last_input_time_ = std::chrono::steady_clock::now();
     debug_statistics_.input_count++;
-
-    // A breadboard I2S microphone can latch into a full-scale (0xFFFF) output
-    // after a power or clock transition. Wake word detection then silently stops
-    // working until the RX channel is restarted, which is what used to happen
-    // when the device sat idle for a while. Bounce the channel on a stuck stream.
-    if (!data.empty()) {
-        uint64_t magnitude_sum = 0;
-        for (int16_t sample : data) {
-            magnitude_sum += static_cast<uint64_t>(sample < 0 ? -sample : sample);
-        }
-        const uint32_t mean_magnitude = static_cast<uint32_t>(magnitude_sum / data.size());
-        if (mean_magnitude > AUDIO_STUCK_INPUT_MEAN_MAGNITUDE) {
-            if (++stuck_input_count_ > AUDIO_STUCK_INPUT_CHUNK_LIMIT) {
-                stuck_input_count_ = 0;
-                RequestInputRestart();
-            }
-        } else {
-            stuck_input_count_ = 0;
-        }
-    }
-
-    // If the request was made while audible playback was active, this is a no-op
-    // until the decode and playback queues have drained.
-    RestartInputWhenIdle();
 
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据

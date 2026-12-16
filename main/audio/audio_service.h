@@ -48,11 +48,6 @@
 #define AUDIO_POWER_TIMEOUT_MS 15000
 #define AUDIO_POWER_CHECK_INTERVAL_MS 1000
 
-// A stuck I2S microphone reports full-scale samples; request an RX restart after
-// this many consecutive 10 ms chunks.
-#define AUDIO_STUCK_INPUT_MEAN_MAGNITUDE 20000
-#define AUDIO_STUCK_INPUT_CHUNK_LIMIT 100
-
 #define AS_EVENT_AUDIO_TESTING_RUNNING (1 << 0)
 #define AS_EVENT_WAKE_WORD_RUNNING (1 << 1)
 #define AS_EVENT_AUDIO_PROCESSOR_RUNNING (1 << 2)
@@ -216,10 +211,6 @@ private:
 
     esp_timer_handle_t audio_power_timer_ = nullptr;
     std::chrono::steady_clock::time_point last_input_time_;
-    // Counts consecutive full-scale input chunks, see ReadAudioData().
-    int stuck_input_count_ = 0;
-    // Defer RX recovery until the codec is safe for a clock transition.
-    std::atomic<bool> input_restart_pending_{false};
     std::chrono::steady_clock::time_point last_output_time_;
 
     void AudioInputTask();
@@ -229,8 +220,6 @@ private:
     bool InitializeAudioEngine();
     void SetDecodeSampleRate(int sample_rate, int frame_duration);
     void CheckAndUpdateAudioPowerState();
-    void RequestInputRestart();
-    bool RestartInputWhenIdle();
     bool IsPlaybackDrainedLocked() const;
     bool MarkPlaybackDrainedLocked();
 };

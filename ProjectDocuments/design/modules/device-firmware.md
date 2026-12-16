@@ -157,7 +157,7 @@ WebSocket）。
 | 板 | 显示 | 音频 | 特殊点 |
 |---|---|---|---|
 | `study-s3-epaper75` | UC8179 7.5" 800×480，四线 SPI | INMP441 + MAX98357A 共用 I2S 时钟 | 状态条画在 x620..792 / y440..476，后端必须留白 |
-| `study-s3-epaper75-simplex` | 同款面板 | INMP441 + MAX98357A，两路 I2S（沿用 TFT 接线） | 与上者只差 BUSY：GPIO7（功放 DIN 占用）→ GPIO14 |
+| `study-s3-epaper75-simplex` | 同款面板 | INMP441 + MAX98357A，两路 I2S（MIC 移至 GPIO47/21/1） | 与上者只差 BUSY：GPIO7（功放 DIN 占用）→ GPIO14 |
 | `reterminal-e1001` | 同款面板，Seeed 固定引脚 | 板载 PDM 麦（需 GPIO38 拉高）+ 外接 I2S 功放 | 32MB Flash，分区 `partitions/v2/32m.csv`；烧录带 `--flash-size 32MB` |
 | `study-s3-tft18` | ST7735 128×160 | 两路 I2S（simplex） | 不画整页，只弹 `3/17 Q` 状态提示 |
 
