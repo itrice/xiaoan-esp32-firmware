@@ -14,6 +14,7 @@
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <algorithm>
@@ -22,7 +23,8 @@
 
 #define TAG "Application"
 
-Application::Application() : notify_player_(audio_service_) {
+Application::Application()
+    : notify_player_(audio_service_), background_music_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
 #if CONFIG_USE_DEVICE_AEC && CONFIG_USE_SERVER_AEC
@@ -61,7 +63,17 @@ Application::~Application() {
     vEventGroupDelete(event_group_);
 }
 
-bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
+bool Application::SetDeviceState(DeviceState state) {
+    const bool changed = state_machine_.TransitionTo(state);
+    if (changed) {
+        if (state == kDeviceStateIdle) {
+            background_music_.ResumeAfterSystem();
+        } else {
+            background_music_.SuspendForSystem();
+        }
+    }
+    return changed;
+}
 
 void Application::Initialize() {
     auto& board = Board::GetInstance();
@@ -97,7 +109,11 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
     };
     callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
-        notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
+        if (BackgroundMusicPlayer::IsMusicPlaybackId(playback_id)) {
+            background_music_.OnPlaybackProgress(playback_id, media_position_ms);
+        } else {
+            notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
+        }
     };
     audio_service_.SetCallbacks(callbacks);
 
@@ -392,8 +408,21 @@ void Application::HandleActivationDoneEvent() {
 
     if (!has_error) {
         Schedule([this]() {
-            // Play the success sound to indicate the device is ready
+            // The device is ready: play the completion chime followed by the
+            // embedded welcome greeting. Both sounds are local assets, so the
+            // greeting works immediately even before any live chat session.
             audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
+            static const std::string_view kStartupGreetings[] = {
+                Lang::Sounds::OGG_WELCOME,
+#if CONFIG_LANGUAGE_ZH_CN
+                Lang::Sounds::OGG_WELCOME_2,
+                Lang::Sounds::OGG_WELCOME_3,
+#endif
+            };
+            constexpr size_t kStartupGreetingCount =
+                sizeof(kStartupGreetings) / sizeof(kStartupGreetings[0]);
+            audio_service_.PlaySound(
+                kStartupGreetings[esp_random() % kStartupGreetingCount]);
         });
     }
 }
@@ -820,6 +849,11 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 
 void Application::HandleToggleChatEvent() {
+    if (sleep_mode_.load()) {
+        ESP_LOGI(TAG, "Ignoring chat toggle while in sleep mode");
+        return;
+    }
+
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -884,6 +918,11 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 }
 
 void Application::HandleStartListeningEvent() {
+    if (sleep_mode_.load()) {
+        ESP_LOGI(TAG, "Ignoring start-listening while in sleep mode");
+        return;
+    }
+
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -944,6 +983,20 @@ void Application::HandleWakeWordDetectedEvent() {
     auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
+
+    if (sleep_mode_.exchange(false)) {
+        ESP_LOGI(TAG, "Leaving sleep mode on wake word: %s", wake_word.c_str());
+        if (state == kDeviceStateIdle) {
+            BeginWakeWordInvoke(wake_word);
+        } else {
+            // Sleep normally leaves the device idle, but recover defensively if
+            // a stale state transition raced with the wake-word callback.
+            SetDeviceState(kDeviceStateIdle);
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.EnableWakeWordDetection(true);
+        }
+        return;
+    }
 
     if (state == kDeviceStateIdle) {
         BeginWakeWordInvoke(wake_word);
@@ -1227,6 +1280,40 @@ void Application::PlayNotificationUrl(const std::string& audio_url) {
     Schedule([this, audio_url]() { StartNotification(audio_url, {}); });
 }
 
+bool Application::PlayBackgroundMusic(const std::string& url, const std::string& title) {
+    return background_music_.Play(url, title);
+}
+
+void Application::StopBackgroundMusic() { background_music_.Stop(); }
+
+void Application::PauseBackgroundMusic() { background_music_.Pause(); }
+
+void Application::ResumeBackgroundMusic() { background_music_.Resume(); }
+
+std::string Application::DescribeBackgroundMusic() const {
+    const auto status = background_music_.GetStatus();
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "state", status.state.c_str());
+    cJSON_AddStringToObject(root, "title", status.title.c_str());
+    cJSON_AddStringToObject(root, "url", status.url.c_str());
+    cJSON_AddStringToObject(root, "error", status.error.c_str());
+    CJsonStringUniquePtr json(cJSON_PrintUnformatted(root));
+    cJSON_Delete(root);
+    return json ? std::string(json.get()) : "{}";
+}
+
+void Application::FinishVoiceCommand() {
+    Schedule([this]() {
+        if (GetDeviceState() != kDeviceStateListening) {
+            return;
+        }
+        if (protocol_) {
+            protocol_->SendStopListening();
+        }
+        SetDeviceState(kDeviceStateIdle);
+    });
+}
+
 void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
     if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
         ESP_LOGW(TAG, "Ignoring notify message while device is busy");
@@ -1398,6 +1485,12 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
         return;
     }
 
+    // Only the local wake-word detector may leave sleep mode. Programmatic
+    // invocations from buttons or integrations must not wake it accidentally.
+    if (sleep_mode_.load()) {
+        return;
+    }
+
     auto state = GetDeviceState();
 
     if (state == kDeviceStateIdle) {
@@ -1424,6 +1517,41 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
             }
         });
     }
+}
+
+void Application::EnterSleepMode() {
+    Schedule([this]() {
+        if (sleep_mode_.exchange(true)) {
+            return;
+        }
+
+        ESP_LOGI(TAG, "Entering quiet sleep mode");
+        background_music_.Stop();
+
+        // Stop any active notification first; its Stop path returns to idle.
+        if (GetDeviceState() == kDeviceStateNotifying) {
+            StopNotification();
+        }
+
+        // Leave speaking/listening/connecting without introducing a new state.
+        // The idle handler disables uplink processing and arms the local wake
+        // detector for the configured wake phrase.
+        SetDeviceState(kDeviceStateIdle);
+        audio_service_.EnableVoiceProcessing(false);
+        audio_service_.ResetDecoder();
+        while (audio_service_.PopPacketFromSendQueue()) {
+            // Discard uplink audio from the interrupted conversation.
+        }
+
+        // Closing the server channel also resets the server-side session so no
+        // delayed answer can keep arriving while the device is resting.
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+        audio_service_.EnableWakeWordDetection(true);
+    });
 }
 
 bool Application::CanEnterSleepMode() {

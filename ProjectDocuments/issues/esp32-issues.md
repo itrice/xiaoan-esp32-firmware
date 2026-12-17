@@ -25,6 +25,37 @@
 
 ---
 
+### 2026/12/17 — 说“小布，安静”进入静音待命，再说“你好小布”唤醒
+
+设备/板型：`study-ai/study-s3-epaper75-simplex`
+固件版本：`study-ai-study-epaper-75-simplex_v0.1.0.202612172127_merged.bin`
+
+需求：后端识别到“小布，安静”后调用设备函数，让设备停止播报并静音；之后
+只有本地唤醒词“你好小布”能恢复对话。
+
+处理记录：
+
+- 服务端学习闸门全局匹配“小布，安静”（含“小布请安静”等说法），静默结束
+  当前会话并调用设备 MCP 工具 `self.device.enter_sleep`，不返回 TTS 播报。
+- 固件新增 `Application::EnterSleepMode()` 和 `self.device.enter_sleep`：
+  停止当前通知/播放、关闭服务端语音通道、清空音频队列并回到空闲状态，但
+  保留本地唤醒检测。安静待命期间 BOOT 和程序化聊天切换不会绕过唤醒词。
+- 设备唤醒模型改为 MultiNet `mn7_cn`，唯一命令为
+  `ni hao xiao bu`（“你好小布”）；服务端 `wakeup_words` 同步加入该短语。
+- 固件镜像的 `.111` 服务配置与模型已同步。通过 COM7 写入
+  `ota_data_initial.bin`、`xiaozhi.bin` 和 `generated_assets.bin`，仅更新
+  启动选择、应用和模型分区，保留 NVS 配网信息。
+
+验证：
+
+- 学习闸门模拟器与 `.111` 实时 WebSocket 假设备均确认“小布，安静”会下发
+  `self.device.enter_sleep`，且不产生回答语音。
+- COM7 启动日志确认版本 `0.1.0.202612172127`、注册工具
+  `self.device.enter_sleep`，并加载 `Model 1: mn7_cn`、唯一活动命令
+  `ni hao xiao bu`（显示文本“你好小布”）。
+- 真机语音仍需现场复验：说话进入安静待命后 BOOT 无效，再说“你好小布”
+  能恢复对话；同时复查 INMP441 在长时间待命下的电平与唤醒率。
+
 ### 2026/12/16 — 重启待命后说“你好小智”无反应：RX 自动重启恢复逻辑干扰麦克风
 
 设备/板型：`study-ai/study-s3-epaper75-simplex`（ESP32-S3 + INMP441 + MAX98357A）

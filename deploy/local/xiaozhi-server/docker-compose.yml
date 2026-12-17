@@ -42,6 +42,9 @@ services:
       - ./data:/opt/xiaozhi-esp32-server/data
       - ./study_mode.py:/opt/xiaozhi-esp32-server/core/handle/study_mode.py:ro
       - ./receiveAudioHandle.py:/opt/xiaozhi-esp32-server/core/handle/receiveAudioHandle.py:ro
+      # Serve backend-selected pomodoro music at /music/pomodoro/*.ogg.
+      - ./http_server.py:/opt/xiaozhi-esp32-server/core/http_server.py:ro
+      - ./pomodoro_music:/opt/xiaozhi-esp32-server/pomodoro_music:ro
       # 作业查询插件：与 k3s 部署共用同一份源码，避免两套逻辑漂移。
       # 放进 functions/ 即可，loadplugins 会导入包内所有模块并注册工具。
       - ../../k3s/xiaozhi-server/plugins/get_homework.py:/opt/xiaozhi-esp32-server/plugins_func/functions/get_homework.py:ro

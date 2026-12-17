@@ -198,18 +198,71 @@ void StudyController::RegisterMcpTools() {
                    });
 
     server.AddTool(
-        "self.pomodoro.start", "Start a focus timer on the study device.",
-        PropertyList({Property("minutes", kPropertyTypeInteger, 25, 1, kPomodoroMaxMinutes)}),
+        "self.pomodoro.start",
+        "Start a focus timer. The backend may select a looping Ogg background track.",
+        PropertyList(
+            {Property("minutes", kPropertyTypeInteger, 25, 1, kPomodoroMaxMinutes),
+             Property("music_url", kPropertyTypeString, std::string{}).SetMaxLength(512),
+             Property("music_title", kPropertyTypeString, std::string{}).SetMaxLength(64)}),
         [](const PropertyList& properties) -> ToolResult {
             const int minutes = properties["minutes"].value<int>();
-            StudyController::GetInstance().StartPomodoro(minutes);
+            const std::string music_url = properties["music_url"].value<std::string>();
+            const std::string music_title = properties["music_title"].value<std::string>();
+            StudyController::GetInstance().StartPomodoro(minutes, music_url, music_title);
+            Application::GetInstance().FinishVoiceCommand();
             return std::string("started");
         });
 
     server.AddTool("self.pomodoro.stop", "Stop the focus timer.", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().StopPomodoro();
+                       Application::GetInstance().FinishVoiceCommand();
                        return std::string("stopped");
+                   });
+
+    server.AddTool(
+        "self.music.next",
+        "Switch the pomodoro background loop to the backend-selected Ogg URL.",
+        PropertyList(
+            {Property("url", kPropertyTypeString).SetMaxLength(512),
+             Property("title", kPropertyTypeString, std::string{}).SetMaxLength(64)}),
+        [](const PropertyList& properties) -> ToolResult {
+            const std::string url = properties["url"].value<std::string>();
+            const std::string title = properties["title"].value<std::string>();
+            if (!Application::GetInstance().PlayBackgroundMusic(url, title)) {
+                return std::unexpected(std::string("invalid music url"));
+            }
+            Application::GetInstance().FinishVoiceCommand();
+            return std::string("playing");
+        });
+
+    server.AddTool("self.music.stop", "Stop background music while keeping the timer running.",
+                   PropertyList(), [](const PropertyList&) -> ToolResult {
+                       Application::GetInstance().StopBackgroundMusic();
+                       Application::GetInstance().FinishVoiceCommand();
+                       return std::string("stopped");
+                   });
+
+    server.AddTool("self.music.pause", "Pause background music.", PropertyList(),
+                   [](const PropertyList&) -> ToolResult {
+                       Application::GetInstance().PauseBackgroundMusic();
+                       Application::GetInstance().FinishVoiceCommand();
+                       return std::string("paused");
+                   });
+
+    server.AddTool("self.music.resume", "Resume paused background music.", PropertyList(),
+                   [](const PropertyList&) -> ToolResult {
+                       Application::GetInstance().ResumeBackgroundMusic();
+                       Application::GetInstance().FinishVoiceCommand();
+                       return std::string("resumed");
+                   });
+
+    server.AddTool("self.music.status", "Report current background music state.", PropertyList(),
+                   [](const PropertyList&) -> ToolResult {
+                       const std::string status =
+                           Application::GetInstance().DescribeBackgroundMusic();
+                       Application::GetInstance().FinishVoiceCommand();
+                       return status;
                    });
 
     // Dictation is driven by the server (see deploy/k3s/xiaozhi-server/patches/
@@ -227,7 +280,15 @@ void StudyController::ToggleAnswer() { Enqueue(Command::kToggleAnswer); }
 
 void StudyController::PlayCurrentAudio() { Enqueue(Command::kPlayAudio); }
 
-void StudyController::StartPomodoro(int minutes) { Enqueue(Command::kStartPomodoro, minutes); }
+void StudyController::StartPomodoro(int minutes, std::string music_url,
+                                    std::string music_title) {
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        pending_music_url_ = std::move(music_url);
+        pending_music_title_ = std::move(music_title);
+    }
+    Enqueue(Command::kStartPomodoro, minutes);
+}
 
 void StudyController::StopPomodoro() { Enqueue(Command::kStopPomodoro); }
 
@@ -455,6 +516,8 @@ void StudyController::Handle(CommandMessage& message) {
 
         case Command::kStartPomodoro: {
             int minutes = value;
+            std::string music_url;
+            std::string music_title;
             if (minutes < 1) {
                 minutes = 1;
             }
@@ -465,6 +528,13 @@ void StudyController::Handle(CommandMessage& message) {
                 std::lock_guard<std::mutex> guard(mutex_);
                 pomodoro_remaining_s_ = minutes * 60;
                 pomodoro_running_ = true;
+                music_url = pending_music_url_;
+                music_title = pending_music_title_;
+            }
+            if (!music_url.empty()) {
+                Application::GetInstance().PlayBackgroundMusic(music_url, music_title);
+            } else {
+                Application::GetInstance().StopBackgroundMusic();
             }
             if (pomodoro_timer_ != nullptr) {
                 esp_timer_stop(pomodoro_timer_);
@@ -486,6 +556,7 @@ void StudyController::Handle(CommandMessage& message) {
             if (pomodoro_timer_ != nullptr) {
                 esp_timer_stop(pomodoro_timer_);
             }
+            Application::GetInstance().StopBackgroundMusic();
             if (sink_ != nullptr) {
                 sink_->SetTimer(-1, false);
             }
@@ -506,6 +577,7 @@ void StudyController::Handle(CommandMessage& message) {
                 if (pomodoro_timer_ != nullptr) {
                     esp_timer_stop(pomodoro_timer_);
                 }
+                Application::GetInstance().StopBackgroundMusic();
                 ESP_LOGI(TAG, "pomodoro finished");
             }
             if (sink_ != nullptr) {

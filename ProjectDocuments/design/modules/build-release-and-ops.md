@@ -203,6 +203,8 @@ NVS `wifi.ota_url` 优先于编译默认值。换服务器时要在配网页清�
 | `docker-compose.yml` | 官方镜像 + 本机配置 + 补丁挂载 |
 | `data/.config.yaml`（不入库） | 模型、人设、唤醒词、端口、Intent |
 | `study_mode.py` / `receiveAudioHandle.py` | 学习闸门（覆盖上游同名文件） |
+| `http_server.py` | 上游 HTTP 服务的只读补丁，增加 `/music/pomodoro/` 静态路由 |
+| `pomodoro_music/` | 后端指定的三首钢琴 OGG/Opus 与许可证说明；独立挂载，不覆盖共享音乐库 |
 | `../../k3s/.../plugins/get_homework.py` | 作业工具（与 k3s 共用源码） |
 | `tools/study_gate_sim.py` / `fake_device_test.py` | 回归测试 |
 | `systemd/mnt-extend.service` + `mount-extend.sh` | 开机挂载共享盘 |
@@ -213,6 +215,10 @@ NVS `wifi.ota_url` 优先于编译默认值。换服务器时要在配网页清�
 wsl.exe -u root -- bash -c 'cd /home/itrice/projects/SSAA/Student-Study-AI-esp32 && \
   docker compose -f deploy/local/xiaozhi-server/docker-compose.yml up -d'
 wsl.exe -u root -- bash -c 'docker restart xiaozhi-server-local'
+
+# compose 挂载/端口变更后必须重建，restart 不会重新绑定
+wsl.exe -u root -- bash -c 'cd /home/itrice/projects/SSAA/Student-Study-AI-esp32 && \
+  docker compose -f deploy/local/xiaozhi-server/docker-compose.yml up -d --force-recreate'
 ```
 
 局域网访问：WSL2 NAT，本机 Windows 用 `TcpRelay.exe` 把 `192.168.1.111`
@@ -273,6 +279,11 @@ curl -i http://192.168.1.111:8000/xiaozhi/v1/ \
 
 # 学习后端
 curl http://192.168.1.66:3000/api/home/summary
+
+# 番茄钟曲库（三首都应返回 200，且大小约 169 KB）
+curl -I http://192.168.1.111:8003/music/pomodoro/morning-light.ogg
+curl -I http://192.168.1.111:8003/music/pomodoro/gentle-breeze.ogg
+curl -I http://192.168.1.111:8003/music/pomodoro/quiet-page.ogg
 ```
 
 设备侧：串口搜 `Firmware`、`study controller ready, backend …`、
@@ -284,6 +295,8 @@ curl http://192.168.1.66:3000/api/home/summary
 2. 构建目标板，核对 `wake_word:`、`firmware_version:`、`sdkconfig_append`；
 3. 产物复制到共享盘，`SHA256SUMS.txt` 已刷新；
 4. 真机烧录后核对串口版本号与 `Model 0`；
-5. 验证唤醒、对话、学习入口、听写一轮、结束；
+5. 验证启动问候、唤醒、对话、学习入口、听写一轮、最后一题完成语和中途结束收尾语；
 6. 服务端日志确认闸门生效、无 `TypeError`、无超时；
-7. 记录到问题反馈的“处理记录”。
+7. 验证“开始番茄钟”→音乐循环，唤醒/播报时暂停、空闲恢复，“换一首/暂停/继续/
+   停止播放/停止番茄钟”分别调用正确工具，倒计时归零后音乐停止；
+8. 记录到问题反馈的“处理记录”。

@@ -1,5 +1,11 @@
 # 学生学习助手固件设计（study-epaper-75）
 
+> **2026-12-17 更新**：当前实现已增加通用 MCP 工具
+> `self.device.enter_sleep`、静音待命标志和本地 MultiNet「你好小布」唤醒；
+> 学习/番茄钟背景音乐等细节也已有变更。本文是早期总设计，当前模块契约以
+> `ProjectDocuments/design/modules/device-firmware.md` 和
+> `ProjectDocuments/design/wake-word-design.md` 为准。
+
 本文记录基于 xiaozhi-esp32 开发“学生学习助手”设备的设计决策、模块划分与后端契约。
 面向实现，不替代 `docs/custom-board_zh.md` 的板级教程。
 
@@ -61,6 +67,7 @@
 | 会话状态机（学科/题目/听写/番茄钟） | `main/study/study_controller.*` | 已完成 |
 | MCP 工具（`self.study.*`） | 同上，`RegisterMcpTools()` | 已完成 |
 | 预生成音频播放 | 复用 `NotifyPlayer` + `Application::PlayNotificationUrl()` | 已完成 |
+| 番茄钟背景钢琴音乐 | `main/music/background_music_player.*` + 后端 `/music/pomodoro/` 曲库 | 已完成 |
 
 原则（见 `AGENTS.md`）：不改核心语义，板级只做硬件；学习功能独立成目录，通过
 `Display`、`AudioService`、`MCP` 三个既有接口接入。
@@ -76,8 +83,11 @@
 | `self.study.status` | 返回当前题号、学科、答案页状态、番茄钟剩余 |
 | `self.study.reload` | 立即重新拉取队列 |
 | `self.study.set_backend` | 改后端地址并写入 NVS（`study/base_url`） |
-| `self.pomodoro.start` | 开始专注计时（`minutes`，1~120，默认 25） |
-| `self.pomodoro.stop` | 结束专注计时 |
+| `self.pomodoro.start` | 开始 1~120 分钟计时；可携带后端选择的 `music_url`/`music_title` |
+| `self.pomodoro.stop` | 同时结束计时和背景音乐 |
+| `self.music.next` | 换到后端指定的下一首 URL 并循环 |
+| `self.music.stop` / `pause` / `resume` | 只控制背景音乐，`stop` 不结束计时 |
+| `self.music.status` | 返回播放状态、标题、URL 与错误信息 |
 
 语音链路只触发这些工具，由 `StudyController` 改状态并决定是否拉新页面。
 所有工具只入队、不阻塞：网络与推屏都在 `study` 任务里完成。
@@ -165,11 +175,12 @@ GET /api/eink/audio?id=<id>&subject=<subject>
 
 ## 7. 已知限制
 
-- 全刷约 3 秒。局刷（`EPD_ENABLE_PARTIAL_REFRESH`）已实现但默认关闭，需真机确认
-  状态条不反色、无残影；关闭时番茄钟每 5 分钟才重画一次倒计时，避免频繁闪烁。
+- 全刷约 3 秒。`study-s3-epaper75-simplex` 已启用局刷：词汇页按脏矩形局刷，
+  首页/数学页强制整刷，每 15 次局刷强制整刷；长期残影边界仍需观察。
 - 设备端不排中文，任何需要中文的内容都必须由后端出图。
 - 首次上电若屏幕全黑或全白不刷新，优先怀疑 BUSY 极性与面板供电。
 - 听写音频目前只播放，不做本地缓存；网络抖动时需重按一次。
+- 番茄钟音乐由后端 URL 在线拉取，不在设备落盘缓存；网络不可达时播放器重试。
 - 后端不可达时 30 秒自动重试拉队列，但没有离线页面缓存，断网期间屏幕保持上一页。
 
 ## 8. 验证

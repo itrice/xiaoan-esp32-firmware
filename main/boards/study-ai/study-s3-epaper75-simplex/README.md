@@ -6,7 +6,7 @@
 
 - 板级标识：`type = study-epaper-75-simplex`，`manufacturer = study-ai`
 - 目标芯片：`esp32s3`，16MB Flash + 8MB OPI PSRAM
-- 构建：`python scripts/build.py study-ai/study-s3-epaper75-simplex --name study-epaper-75-simplex --language zh-CN --wake-word nihaoxiaozhi`
+- 构建：`python scripts/build.py study-ai/study-s3-epaper75-simplex --name study-epaper-75-simplex --language zh-CN --wake-word custom --custom-wake-word "ni hao xiao bu" --custom-wake-word-display "你好小布"`
 
 > 为什么不直接复用 `study-epaper-75`：那块板的 BUSY 在 GPIO7，而本接线下 GPIO7 是
 > I2S 功放的 DIN。引脚不同就是不同硬件，必须用新的板身份，否则 OTA 可能把另一套
@@ -56,13 +56,23 @@ USB Serial/JTAG，GPIO43/44 是串口）。
 
 只有 BOOT 一个键。翻页、答案切换、番茄钟都走语音（MCP 工具）。
 
+语音说「小布，安静」时，服务端通过 `self.device.enter_sleep` 让设备关闭当前
+对话通道并静音；固件保持本地唤醒检测，只有再次说「你好小布」才恢复对话。
+安静待命期间 BOOT 不会绕过唤醒词打开会话。
+
 ## 屏幕内容
 
 与墨水屏版一致：整页由学习后端渲染成 800×480 1bpp 位图（48000 字节），设备只下载、
 叠加状态条（番茄钟倒计时 + 电量）并推屏。
 
 - 状态条占 `x 620..792, y 440..476`，后端渲染时必须留白。
-- 整屏全刷约 3 秒；`EPD_ENABLE_PARTIAL_REFRESH` 默认关闭，验证后再打开局部刷新。
+- 整屏全刷约 3 秒；本板的 `EPD_ENABLE_PARTIAL_REFRESH` 已设为 `1`。词汇页
+  允许整页局刷，首页和数学页仍强制全刷；每 15 次局刷强制一次整刷以清除残影。
+- 启动联网、完成激活并进入空闲工作模式后，会从三段本地问候语中随机播放一段，
+  每次开机可能不同。
+- 番茄钟开始后按语音服务端下发的 OGG URL 循环播放钢琴背景音乐；唤醒、聆听、
+  语音播报和睡眠时自动暂停，回到空闲状态后继续。支持语音“换一首”“暂停音乐”
+  “继续播放”“停止播放”和“停止番茄钟”，其中停止播放不结束计时。
 
 ## 冒烟测试顺序
 

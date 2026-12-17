@@ -405,6 +405,7 @@ void AudioService::OpusCodecTask() {
             task.timestamp = packet->timestamp;
             task.playback_id = packet->playback_id;
             task.media_position_ms = packet->media_position_ms;
+            task.gain_percent = packet->gain_percent;
 
             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
             bool decoded = false;
@@ -449,7 +450,14 @@ void AudioService::OpusCodecTask() {
             }
 
             lock.lock();
-            if (decoded && generation == playback_generation_ && !service_stopped_.load()) {
+            if (decoded && task.gain_percent < 100) {
+                for (auto& sample : task.pcm) {
+                    sample = static_cast<int16_t>(
+                        static_cast<int32_t>(sample) * task.gain_percent / 100);
+                }
+            }
+            if (decoded && generation == playback_generation_ &&
+                task.playback_id != suppressed_playback_id_ && !service_stopped_.load()) {
                 audio_playback_queue_.push_back(std::move(task));
             }
             decode_in_flight_ = false;
@@ -626,6 +634,39 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
     audio_decode_queue_.push_back(std::move(packet));
     audio_queue_cv_.notify_all();
     return true;
+}
+
+void AudioService::SetPlaybackSuppressed(uint32_t playback_id, bool suppressed) {
+    if (playback_id == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    if (suppressed) {
+        suppressed_playback_id_ = playback_id;
+    } else if (suppressed_playback_id_ == playback_id) {
+        suppressed_playback_id_ = 0;
+    }
+
+    FixedQueue<std::unique_ptr<AudioStreamPacket>, kAudioTestingPacketCapacity> kept_decode;
+    while (!audio_decode_queue_.empty()) {
+        auto packet = std::move(audio_decode_queue_.front());
+        audio_decode_queue_.pop_front();
+        if (packet->playback_id != playback_id) {
+            kept_decode.push_back(std::move(packet));
+        }
+    }
+    audio_decode_queue_.swap(kept_decode);
+
+    FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> kept_playback;
+    while (!audio_playback_queue_.empty()) {
+        auto task = std::move(audio_playback_queue_.front());
+        audio_playback_queue_.pop_front();
+        if (task.playback_id != playback_id) {
+            kept_playback.push_back(std::move(task));
+        }
+    }
+    audio_playback_queue_.swap(kept_playback);
+    audio_queue_cv_.notify_all();
 }
 
 std::unique_ptr<AudioStreamPacket> AudioService::PopPacketFromSendQueue() {

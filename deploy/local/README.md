@@ -135,11 +135,29 @@ curl -X POST http://192.168.1.111:8003/xiaozhi/ota/ \
   上限 25；每词 2 遍、间隔 2 秒（`STUDY_REPEAT_TIMES` / `STUDY_GAP_SECONDS`）。
 - 听写命令：下一个 / 上一个 / 再读一遍 / 写完了 / 听写结束；其余话语按 15 秒限流
   提醒"现在是学习时间，请专心听写"，**不进入大模型**。
+- 完成最后一题后随机播放一条完成语；中途退出则随机播放简短、中性的收尾语，
+  不会把未完成的练习说成已经完成。
+- 番茄钟背景音乐由语音服务端指定：`POMODORO_TRACKS` 固定映射到
+  `/music/pomodoro/*.ogg`，`self.pomodoro.start` 会把曲目 URL 和标题一并发给
+  终端。曲库源码在 `deploy/local/xiaozhi-server/pomodoro_music/`，通过独立只读
+  卷挂载，不占用现有共享音乐库。
+- 固定命令由 `study_mode.py` 在 ASR 文本入口直接处理，不经过大模型也不发 TTS：
+  `开始番茄钟` / `开始N分钟番茄钟` → `self.pomodoro.start`；
+  `换一首` → `self.music.next`（由后端选下一首 URL）；
+  `暂停音乐` / `继续播放` → `self.music.pause/resume`；
+  `停止播放` → `self.music.stop`（计时继续）；
+  `停止番茄钟` → `self.pomodoro.stop`（同时停止计时和音乐）。
+- ESP32 在终端本地循环 OGG，不使用对话 TTS 音频流；进入唤醒、连接、聆听、
+  说话、通知或睡眠状态时自动暂停并清掉已排队的背景帧，回到空闲后从原位置恢复。
+  番茄钟倒计时归零或设备睡眠时直接停止音乐，不依赖服务端在线。
 - 数学：`/api/eink/bundle` 的 math 队列，`self.study.show_page` 推题；
   下一题 / 上一题 / 看答案 / 看题目 / 完成作业。
 - 3 分钟无命令自动结束（`STUDY_IDLE_SECONDS`）。
 - 不在学习状态时说 `结束学习` 也由闸门直接应答（`好的，休息一下吧`），
   不进大模型；否则模型可能把不存在的工具名念出来（`self_study_stop{}`）。
+- 全局说「小布，安静」时静默结束当前学习会话，并调用设备工具
+  `self.device.enter_sleep` 关闭语音通道、进入安静待命；之后只有本地唤醒词
+  「你好小布」能重新打开对话。该功能的 ESP32 固件使用 MultiNet 自定义唤醒词。
 - 按键：学习模式下 BOOT 键等价于说"下一个"（`self.study.report_key` 语义通过
   `listen/detect` 文本上报）。
 

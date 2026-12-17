@@ -1,5 +1,13 @@
 # 学习模式设计
 
+> **2026-12-17 实现更新**：本文的“设备端判断”和“仅用‘你好小智’”属于早期
+> 方案，已不代表当前实现。当前学习命令由服务端 ASR 闸门统一判断；目标板
+> `study-epaper-75-simplex` 用 MultiNet 本地识别「你好小布」，服务端识别
+> 「小布，安静」后调用 `self.device.enter_sleep` 进入静音待命。当前设计见
+> `ProjectDocuments/design/modules/server-study-gate.md`、
+> `ProjectDocuments/design/modules/device-firmware.md` 与
+> `ProjectDocuments/design/wake-word-design.md`。
+
 > 状态：**第一层（设备端工具硬拦截）已实现并烧录**；其余（白名单语音命令、
 > 3 遍播放、禁用唤醒词、超时退出）待实施。方案的两个选项见 §9。
 > 相关文档：`study-plan-confirmation_zh.md`（整体方案）、`dictation-voice-design_zh.md`

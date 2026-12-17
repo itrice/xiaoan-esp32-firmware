@@ -145,9 +145,33 @@ async def main():
     print("next ok")
 
     # 6. 结束
+    calls.clear()
     assert await study_mode.handle_study_command(conn, "听写结束")
     assert conn.study_state == "chat"
-    print("finish ok")
+    spoken = [
+        item.content_detail
+        for item in conn.tts.tts_text_queue.items
+        if getattr(item, "content_detail", None)
+    ]
+    assert spoken[-1] in study_mode.EARLY_END_PHRASES, spoken[-1]
+    await asyncio.sleep(0.05)
+    assert (
+        "self.study.show_page",
+        {"url": "/api/eink/dashboard"},
+    ) in calls
+    print("early finish ok")
+
+    # 6b. 到最后一题再结束才算完成，并使用随机完成语
+    assert await study_mode.handle_study_command(conn, "开始英语听写")
+    conn.study_index = len(conn.study_items) - 1
+    assert await study_mode.handle_study_command(conn, "听写结束")
+    spoken = [
+        item.content_detail
+        for item in conn.tts.tts_text_queue.items
+        if getattr(item, "content_detail", None)
+    ]
+    assert spoken[-1] in study_mode.COMPLETION_PHRASES, spoken[-1]
+    print("completed dictation ok")
 
     # 7. 聊天里普通话语不被消费
     assert not await study_mode.handle_study_command(conn, "你好呀")
@@ -157,7 +181,7 @@ async def main():
     assert await study_mode.handle_study_command(conn, "开始数学作业")
     assert conn.study_state == "math", conn.study_state
     calls.clear()
-    assert await study_mode.handle_study_command(conn, "显示首页")
+    assert await study_mode.handle_study_command(conn, "显示主页")
     assert conn.study_state == "chat"
     await asyncio.sleep(0.05)
     assert (
@@ -177,7 +201,75 @@ async def main():
     assert conn.study_showing_answer is True
     assert await study_mode.handle_study_command(conn, "完成作业")
     assert conn.study_state == "chat"
+    spoken = [
+        item.content_detail
+        for item in conn.tts.tts_text_queue.items
+        if getattr(item, "content_detail", None)
+    ]
+    assert spoken[-1] in study_mode.EARLY_END_PHRASES, spoken[-1]
     print("math flow ok")
+
+    # 10. 数学最后一题完成
+    assert await study_mode.handle_study_command(conn, "开始数学作业")
+    conn.study_index = len(conn.study_items) - 1
+    assert await study_mode.handle_study_command(conn, "完成作业")
+    spoken = [
+        item.content_detail
+        for item in conn.tts.tts_text_queue.items
+        if getattr(item, "content_detail", None)
+    ]
+    assert spoken[-1] in study_mode.COMPLETION_PHRASES, spoken[-1]
+    print("completed math ok")
+
+    # 11. Pomodoro/music commands are deterministic and silent (no TTS).
+    calls.clear()
+    tts_count = len(conn.tts.tts_text_queue.items)
+    assert await study_mode.handle_study_command(conn, "开始35分钟番茄钟")
+    await asyncio.sleep(0.05)
+    first_track = study_mode.POMODORO_TRACKS[0]
+    assert (
+        "self.pomodoro.start",
+        {
+            "minutes": 35,
+            "music_url": first_track["url"],
+            "music_title": first_track["title"],
+        },
+    ) in calls, calls
+    assert len(conn.tts.tts_text_queue.items) == tts_count
+
+    calls.clear()
+    assert await study_mode.handle_study_command(conn, "换一首")
+    await asyncio.sleep(0.05)
+    second_track = study_mode.POMODORO_TRACKS[1]
+    assert (
+        "self.music.next",
+        {"url": second_track["url"], "title": second_track["title"]},
+    ) in calls, calls
+
+    for text, tool in (
+        ("暂停音乐", "self.music.pause"),
+        ("继续播放", "self.music.resume"),
+        ("停止播放", "self.music.stop"),
+        ("停止番茄钟", "self.pomodoro.stop"),
+    ):
+        calls.clear()
+        assert await study_mode.handle_study_command(conn, text)
+        await asyncio.sleep(0.05)
+        assert (tool, {}) in calls, (text, calls)
+    assert len(conn.tts.tts_text_queue.items) == tts_count
+    print("pomodoro music commands ok")
+
+    # 12. "小布，安静" is silent, resets any study session, and calls the
+    # device-side sleep MCP tool.
+    assert await study_mode.handle_study_command(conn, "开始英语听写")
+    calls.clear()
+    tts_count = len(conn.tts.tts_text_queue.items)
+    assert await study_mode.handle_study_command(conn, "小布，安静")
+    assert conn.study_state == "chat"
+    assert len(conn.tts.tts_text_queue.items) == tts_count
+    await asyncio.sleep(0.05)
+    assert ("self.device.enter_sleep", {}) in calls, calls
+    print("sleep command ok")
 
     await study_mode._end_session(conn)
     study_mode._cancel_tasks(conn)

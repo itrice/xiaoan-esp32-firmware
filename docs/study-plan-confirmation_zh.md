@@ -1,5 +1,11 @@
 # 学习助手方案确认书（听写 + 后端接入）
 
+> **2026-12-17 实现更新**：「已换回 WakeNet 你好小智」是 12 月中旬的稳定化
+> 决策，不是当前目标板配置。`study-epaper-75-simplex` 现已按用户要求临时使用
+> MultiNet「你好小布」，并增加服务端「小布，安静」→ `self.device.enter_sleep`
+> 静音待命；内存余量仍偏低，正式路线仍是微调 microWakeWord 或定制 WakeNet。
+> 当前事实以 `ProjectDocuments/design/wake-word-design.md` 为准。
+
 > 状态：待确认。确认前不进行任何代码修改与编译。
 > 详细接口实测数据见 `dictation-voice-design_zh.md`；崩溃排查见
 > `study-device-stability_zh.md`；整体架构见 `study-device-design_zh.md`。
