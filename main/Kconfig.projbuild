@@ -713,6 +713,18 @@ choice BOARD_TYPE
         depends on IDF_TARGET_ESP32S3
 endchoice
 
+config STUDY_M1_CORE
+    bool "Restrict the study terminal to the authenticated M1 Agent contract"
+    depends on BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
+    default n
+    help
+        Build the 7.5 inch simplex e-paper study board as a thin M1 terminal.
+        Only opaque page and audio identifiers, the four M1 device MCP tools,
+        idempotent device.event messages, and the configured Agent origin are
+        enabled. Legacy queue, answer and arbitrary URL tools are excluded.
+        Device credentials are provisioned into NVS namespace "study_m1":
+        agent_origin, device_id and device_token.
+
 config RESPEAKER_I2S_EXTERNAL_CLOCK_48K
     bool "ReSpeaker: XMOS supplies 48 kHz I2S clocks"
     depends on BOARD_TYPE_SEEED_XIAO_ESP32S3_RESPEAKER_XVF3800
