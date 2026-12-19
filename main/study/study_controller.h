@@ -88,9 +88,11 @@ private:
         kDictationStop,
         kStudyShowPage,
         kStudyStatusText,
+#if CONFIG_STUDY_M1_CORE
         kM1ShowPage,
         kM1PlayAudio,
         kM1StatusText,
+#endif
     };
 
     struct CommandMessage {

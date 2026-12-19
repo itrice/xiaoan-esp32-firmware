@@ -8,6 +8,7 @@
             "name": "study-epaper-75-simplex",
             "sdkconfig_append": [
                 "CONFIG_OTA_URL=\"http://192.168.1.111:8003/xiaozhi/ota/\"",
+                "CONFIG_STUDY_M1_CORE=y",
                 "CONFIG_ESP_TASK_WDT_PANIC=y"
             ]
         }
