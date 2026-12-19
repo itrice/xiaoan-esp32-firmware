@@ -29,7 +29,39 @@ Intent:
       - get_weather
       - get_news_from_newsnow
       - play_music
+      - stop_music
+      - play_story
+      - stop_story
       - get_homework
+
+# 本地音乐插件（play_music_local.py，替代上游 play_music）：
+#   music_dir   扁平符号链接库（deploy/local/xiaozhi-server/music）
+#   english_dir 英语绘本音频（RAZ 等），容器里挂载为 /mnt/english
+plugins:
+  # 和风天气：api_host 必须填本账号专属的 API Host（控制台-设置里查看），
+  # 用公共域名 devapi/api.qweather.com 会 403 Invalid Host。
+  # 另外凭据的「API限制」必须允许 GeoAPI（城市搜索），否则查城市会
+  # 403 Security Restriction，插件只能回“暂时查不到”。
+  get_weather:
+    api_host: ""  # 形如 abcxyz.re.qweatherapi.com
+    api_key: ""   # 填自己的和风天气 API KEY
+    default_location: "广州"
+  # 本地故事插件（play_story_local.py）：每个一级目录是一个系列，
+  # 文件名里的集数（001…/3 01…/第五部01…/第86集…）决定顺序与“接着讲”。
+  play_story:
+    story_dir: "/mnt/story"
+    refresh_time: 300
+  play_music:
+    music_dir: "./music"
+    english_dir: "/mnt/english"
+    music_ext:
+      - ".mp3"
+      - ".m4a"
+      - ".aac"
+      - ".flac"
+      - ".wav"
+      - ".ogg"
+    refresh_time: 300
 
 LLM:
   ChatGLMLLM:

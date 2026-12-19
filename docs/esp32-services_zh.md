@@ -14,7 +14,7 @@
                     ESP32-S3（study-tft-18）
                                  ▼
                     ┌──────────────────────────────┐
-   ② 学习内容 ─────▶│ 学习后端 (student-study-ai-agent, dev) │
+   ② 学习内容 ─────▶│ 学习后端 (student-study-ai-agent, prod) │
    队列/整页/听写/音频 │ 192.168.1.66:3000           │
                     └──────────────────────────────┘
 ```
@@ -26,10 +26,11 @@
 | OTA（启动时取服务端配置） | `http://192.168.1.66:8003/xiaozhi/ota/` | 编译期 `CONFIG_OTA_URL`（`--ota-url` 参数）；运行期 NVS `wifi.ota_url` 优先 |
 | WebSocket（语音通道） | `ws://192.168.1.66:8000/xiaozhi/v1/` | **不是固件写死的**：由 OTA 响应下发，改服务端 `server.websocket` 即可 |
 
-OTA 响应示例（实测）：
+OTA 响应示例（2026-12-14 实测）：
 
 ```json
-{"server_time":{...},"firmware":{"version":"2.6.0","url":""},
+{"server_time":{"timestamp":1797253102895,"timezone_offset":480},
+ "firmware":{"version":"0.1.0","url":""},
  "websocket":{"url":"ws://192.168.1.66:8000/xiaozhi/v1/","token":""}}
 ```
 
@@ -53,19 +54,25 @@ OTA 响应示例（实测）：
 - 运行期覆盖：NVS 命名空间 `study`，键 `base_url`（语音说「把后端地址改成 …」→
   `self.study.set_backend` 工具）
 
-### 为什么是 30082 这个地址
+### 为什么是 3000 这个地址
+
+`:3000` 是 `student-study-ai-agent`（prod）后端 Service 的 LoadBalancer，
+由 `deploy/k3s/study-backend/backend-lb-3000-patch.json` 把该 Service 的
+端口暴露到节点 IP。集群重建后要重新应用这个 patch，否则设备内容链路会断。
 
 | 候选 | 结果 |
 |---|---|
-| `http://192.168.1.66:3000` | ❌ 旧 Node 后端已下线，端口关闭 |
+| **`http://192.168.1.66:3000`（后端 LoadBalancer）** | ✅ 后端直连，少一跳，已验证队列、整页与音频 |
+| `http://192.168.1.66:3001` | ❌ **dev 数据集**（不同数据、语文听写队列为空），只能用于对照排障，设备不能指这里 |
 | `http://student-study-ai-agent-dev.home.arpa` | ❌ 该域名靠 **Windows hosts 文件**解析，ESP32 解析不了 |
-| `http://192.168.1.66:8080` | ❌ 那是 **prod 前端**，代理到 prod 后端，没有 `/api/eink/audio` |
-| `http://192.168.1.66:30081`（前端 NodePort） | ⚠️ 能用，但多一跳 nginx，且已还原 |
-| **`http://192.168.1.66:3000`（后端 LoadBalancer）** | ✅ 后端直连，少一跳，已验证队列与音频 |
+| `http://192.168.1.66:8080`（prod 前端） | ⚠️ 能代理到 prod 后端（实测队列/音频均 200），但多一跳 nginx，没有额外收益 |
+
+历史方案（已废弃）：曾把 dev 前端/后端 Service 改成 NodePort `30081`/`30082`，
+现均已还原为 `ClusterIP`，端口关闭。
 
 ## ③ 服务端插件访问的学习后端（与设备无关）
 
-`get_homework` 插件跑在集群里，走 **ClusterIP**，与设备用的 NodePort 是同一个服务：
+`get_homework` 插件跑在集群里，走 **ClusterIP**，与设备用的入口是同一个后端：
 
 | 用途 | 地址 | 配置位置 |
 |---|---|---|
@@ -86,6 +93,8 @@ OTA 响应示例（实测）：
 1. `ping 192.168.1.66` → 通不通
 2. 语音问题：看 OTA 是否 200（`curl -X POST :8003/xiaozhi/ota/`），再看 WS 8000
 3. 内容问题：`curl http://192.168.1.66:3000/api/home/summary` 看是否 200
-4. 音频问题：`curl -o t.ogg "http://192.168.1.66:3000/api/eink/audio?subject=chinese&id=4818"`
-   → 必须是 OGG 且 `OpusHead` 里 `channels=1`、`rate=24000`
+4. 音频问题：`curl -o t.ogg "http://192.168.1.66:3000/api/eink/audio?subject=chinese&id=1"`
+   → 必须是 OGG 且 `OpusHead` 里 `channels=1`、`rate=24000`。`id` 取自
+   `/api/vocab/dictation` 的 `itemId`，用不存在的 id 会得到
+   `404 AUDIO_ITEM_NOT_FOUND`（属正常响应）。
 5. 串口日志里搜 `Study: study controller ready, backend ...` 确认设备实际用的地址

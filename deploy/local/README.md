@@ -14,6 +14,10 @@
 | `receiveAudioHandle.py` | 上游同名文件的补丁版，在 `startToChat` 里插入闸门 |
 | `../../k3s/xiaozhi-server/plugins/get_homework.py` | 作业查询工具（与 k3s 共用同一份源码，只用 subPath 挂进 `plugins_func/functions/`）：问"今天还有哪些任务"时读学习后端 `/api/home/summary`，用 `Action.RESPONSE` 直接播报数字。`Intent.function_call.functions` 必须列出它，且该列表是**整体替换**上游默认值，所以默认五个插件也要一起写；`docker-compose.yml` 里的 `HOMEWORK_API_BASE` 必须指向 PRD（插件默认值 `10.43.215.87` 只在集群内可达） |
 | `tools/study_gate_sim.py` | 不连设备的闸门回归测试（假 conn + 真后端） |
+| `play_music_local.py` | 替代上游 `play_music`（同名挂载进 `plugins_func/functions/`）：按**歌名**而非相对路径匹配（子目录里的歌也能点名播到），新增 `stop_music`；`music_dir` 是扁平链接库，`english_dir` 是英语绘本音频 |
+| `tools/build_music_library.py` | 扫描 `F:\音乐`，生成扁平符号链接库 `music/`（去重、修复 GBK 乱码、跳过加密/缓存/录音），见「本地音乐」 |
+| `play_story_local.py` | 中文故事插件（挂成 `play_story.py`）：按系列+集数匹配，支持"接着讲/上一个"，进度存 `tmp/story-progress.json`，见「本地故事」 |
+| `tools/story_lib_sim.py` | 故事库离线测试：真实目录扫描、分集顺序、标题/续播选集断言 |
 | `systemd/mount-extend.sh` + `systemd/mnt-extend.service` | 开机把共享盘挂到 `/mnt/extend`（源码；安装到 `/usr/local/sbin` 与 `/etc/systemd/system`，见「共享盘挂载」） |
 | `models/SenseVoiceSmall/` | FunASR 权重（在 `deploy/local/models/`，3 个文件单独挂载） |
 
@@ -100,16 +104,27 @@ Windows 侧 `net use Z: \\192.168.1.66\Extend` 的映射在用户会话内有效
 ## 网络：为什么需要 Windows 端口转发
 
 WSL2 是 NAT 模式，局域网里的 ESP32 不能直接访问 WSL 的 `172.23.x.x`。
-所以本机（`192.168.1.111`）跑一个 TCP 转发，把 `8000/8003` 转到 WSL：
+所以本机（`192.168.1.111`）跑 TCP 转发，把 `8000/8003` 转到 WSL。
 
-```powershell
-# C:\Users\itrice\projects-ssaa\TcpRelay.cs 编译出的 TcpRelay.exe
-C:\Users\itrice\projects-ssaa\TcpRelay.exe 8000 172.23.244.172 8000
-C:\Users\itrice\projects-ssaa\TcpRelay.exe 8003 172.23.244.172 8003
-```
+转发由 Windows 计划任务 **`Xiaozhi Relay`**（At logon，当前用户，无需管理员）
+自动维护，脚本在 `C:\Scripts\`：
 
-> WSL 的 IP 在每次重启后会变（`ip -4 addr show eth0`），变了就要重开转发。
+| 文件 | 作用 |
+|---|---|
+| `Start-XiaozhiRelay.ps1` | 查当前 WSL IP → 停掉指向旧 IP 的 relay → 按新 IP 启动缺失的端口；幂等 |
+| `Register-XiaozhiRelayTask.ps1` | 注册/更新计划任务 |
+| `Start-XiaozhiRelay.cmd` | 手动双击启动 |
+
+日志：`C:\Scripts\xiaozhi-relay.log`。转发本体是
+`C:\Users\itrice\projects-ssaa\TcpRelay.exe`（源码同目录 `TcpRelay.cs`）。
+
+> WSL 的 IP 在每次重启后会变（`ip -4 addr show eth0`），所以**不要**手动写死
+> `TcpRelay.exe <port> <ip> <port>`；直接跑一次 `Start-XiaozhiRelay.cmd`，
+> 脚本会自己取 IP 并替换旧进程。任务只在**用户登录后**触发。
 > 不用 `netsh portproxy` 是因为它需要管理员权限，而这个普通权限的转发够用。
+>
+> 这两个脚本必须保持**纯 ASCII**：Windows PowerShell 5.1 把无 BOM 的 `.ps1`
+> 按 ANSI 解码，中文注释会把字符串引号"吃坏"，报 `string is missing the terminator`。
 
 OTA 响应里的 WebSocket 地址来自 `data/.config.yaml` 的 `server.websocket`，
 已写成 `ws://192.168.1.111:8000/xiaozhi/v1/`。
@@ -122,6 +137,78 @@ curl -X POST http://192.168.1.111:8003/xiaozhi/ota/ \
   -H "Client-Id: 11111111-2222-4333-8444-555555555555" \
   -H "Content-Type: application/json" -d '{"version":2}'
 ```
+
+## 本地音乐与英语音频
+
+设备上说"播放卓玛""听 Where Is Cub"即可。音频不进固件，全部由服务端读本地文件、
+用 ffmpeg 转 Opus 推给设备。
+
+**目录来源**
+
+| 来源 | 用途 | 挂载 |
+|---|---|---|
+| `F:\音乐`（`/mnt/f/音乐`） | 孩子/家庭音乐库 | 只读挂到容器同路径 `/mnt/f/音乐`（符号链接必须能在容器里解析） |
+| `/mnt/extend/安子牛/English` | 英语绘本/RAZ 音频 | 只读挂到 `/mnt/english` |
+| `xiaozhi-server/music/` | **扁平链接库**，插件实际扫描的目录 | 覆盖容器 `./music` |
+
+**为什么要扁平链接库**：上游 `play_music` 拿用户说的名字和**相对路径**比。歌在
+`网易云音乐/乌兰托娅 - 卓玛.mp3` 时，"卓玛" 的相似度只有 0.24，低于 0.4 阈值，
+结果就是随机播一首或念错名字。`tools/build_music_library.py` 把可播放的歌
+做成一层的符号链接（`music/乌兰托娅 - 卓玛.mp3 -> /mnt/f/音乐/...`），
+顺带：去重（同名优先网易云，其次 QQ 音乐，最后根目录）、修复 GBK 乱码文件名
+（`°®¾Í°®ÁË` → `爱就爱了`）、跳过 QQ/网易缓存（hashed-name）、加密格式
+（`.uc`/`.qmc3`/`.mgg`）、iTunes Voice Memos 和 ffprobe 解不出的文件。
+
+```bash
+# F: 盘在 WSL 里挂载后（/mnt/f），任何机器上执行：
+python3 deploy/local/xiaozhi-server/tools/build_music_library.py
+# 结果：132 首（去重后）+ 内置 3 首；清单见 music-library.json
+```
+
+新增歌曲后重跑该脚本即可，不用重启容器（索引 300 秒自动刷新）。
+
+**插件**：`play_music_local.py` 以同名挂载覆盖上游 `play_music`，按标题/歌手匹配
+（`卓玛` → 1.00，`乌兰托娅` → 0.80 歌手匹配，`播放一首童话镇` → 0.94），
+低于 0.55 视为没找到，会念 5 个候选让孩子挑；另注册 `stop_music`。
+上游 `intent_llm` 依赖的 `initialize_music_handler` 保留了兼容实现。
+
+**注意**：
+
+- `play_music_local.py` 是 bind mount 的单文件，`docker cp` 进去会报
+  `device or resource busy`；改完文件 `docker restart` 或重新 `up -d --force-recreate`。
+- 共享盘（`/mnt/extend`）没挂上时，英语音频目录会是空的，先查 `mnt-extend.service`。
+- 播放依赖固件进入 speaking 状态；学习模式里不要用音乐，闸门会拦下非听写命令。
+
+## 本地故事
+
+孩子说“讲个故事”“我想听西游记”“讲西游记第三十六集”“三打白骨精”“接着讲”
+“上一个”“别讲了”，服务端读本地音频、转 Opus 推给设备。
+
+**目录**
+
+| 来源 | 挂载 |
+|---|---|
+| `/mnt/extend/安子牛/安子牛学习资料/中文故事` | 只读挂到容器 `/mnt/story` |
+
+当前库里有两个系列（2026-12-16）：
+
+| 系列 | 集数 | 文件命名 |
+|---|---|---|
+| 西游记 | 134 | `001石猴出世.mp3`、`3 01黑水河底.mp3`、`第五部01：狮驼岭上狮驼洞.mp3` |
+| 声律启蒙 | 89 | `凯叔·声律启蒙001·一东①.mp3`、`第86集：…十四盐②.mp3` |
+
+**分集与续播**：每个一级目录是一个系列；文件名里的集数被解析成
+`(部, 集)` 并重排成**连续序号**（西游记五部首尾相接 1–134），这也是播报里的
+“第 N 集”。`(1)`/`(2)` 下载副本和 `00精彩预告` 会被跳过。进度按设备 ID
+存 `tmp/story-progress.json`，所以断线、重启都接着上次往下走；
+读到最后一集会回到第 1 集。
+
+**插件**：`play_story_local.py` 挂成 `play_story.py`，注册 `play_story` /
+`stop_story`。匹配顺序是「明确标题 > 系列名 > 集数 > 书签续播 > 最大系列第一集」，
+所以“三打白骨精”不会因为含“西游记”而变成“继续西游记”。
+
+**验证**：`python3 tools/story_lib_sim.py` 用真实故事目录跑扫描/选集断言
+（不依赖服务端运行）。
 
 ## 学习模式行为（服务端）
 

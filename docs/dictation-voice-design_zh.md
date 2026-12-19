@@ -125,13 +125,18 @@
 > 副作用要明确：不提交结果 ⇒ 后端复习间隔不会推进，这些词会一直停在"到期"，
 > 下次听写仍是同一批。等判分方案定了再补提交。
 
-## 10. 后端需要交付的东西
+## 10. 最终落地（与本文计划的差异）
 
-1. `ffmpeg -i vocab-audio/{lang}/{hash}.mp3 -c:a libopus -ar 24000 -ac 1 {hash}.ogg`
-   （单声道 24 kHz，与现有通知音频一致）；
-2. 暴露 `GET /vocab-audio/ogg/{zh,en}/{hash}.ogg`；
-3. manifest 结构不变，设备用同一个 hash 拼 OGG 路径；
-4. 未被音频覆盖的词仍需 TTS 兜底（服务端念）。
+实际实现没有走 §10 原计划的 `/vocab-audio/ogg/...` 静态清单，而是：
+
+1. 后端直接提供 `GET /api/eink/audio?subject=&id=`，按 `itemId` 返回现成的
+   **OGG/Opus 单声道 24 kHz**（`main/study/study_client.cc` 的 `DictationAudioUrl`）；
+2. 音频由**服务端** `study_mode.py` 下载，经 `pydub` 按设备采样率重采样后推进
+   TTS 队列，设备不直接拉 URL；
+3. `dictation_*` 这套工具名没有采用，逻辑合并进服务端闸门 `study_mode.py`
+   （`_start_dictation` / `_play_word` / `handle_study_command` 内的
+   `DICTATION_COMMANDS` 匹配）；
+4. 未覆盖的词仍然只提示"这个词暂时没有读音，请先看屏幕上的题面"，没有做 TTS 兜底。
 
 ## 11. 备选与暂缓项
 

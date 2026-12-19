@@ -11,3 +11,8 @@ xiaozhi-server/data/.config.yaml
 # the first time it synthesises a greeting, so it is per-machine runtime state.
 # core/utils/wakeup_word.py opens it with "a+" and recreates it when missing.
 xiaozhi-server/data/.wakeup_words.yaml
+# Generated flat music library (symlinks into F:\音乐) and its manifest.
+# Rebuild with xiaozhi-server/tools/build_music_library.py.
+xiaozhi-server/music/
+xiaozhi-server/music-library.json
+xiaozhi-server/tmp/story-progress.json
