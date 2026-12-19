@@ -18,6 +18,14 @@ public:
     // `frame` is 800x480, 1bpp, row major, MSB first, 0 = black, 1 = white.
     virtual bool ShowPage(const uint8_t* frame) = 0;
 
+    // A panel may use a faster partial waveform when consecutive server pages
+    // have the same overall layout. Sinks without partial support can ignore
+    // this hint and keep using ShowPage(frame).
+    virtual bool ShowPage(const uint8_t* frame, bool allow_partial) {
+        (void)allow_partial;
+        return ShowPage(frame);
+    }
+
     // Negative seconds hides the timer.
     virtual void SetTimer(int64_t remaining_seconds, bool running) = 0;
 

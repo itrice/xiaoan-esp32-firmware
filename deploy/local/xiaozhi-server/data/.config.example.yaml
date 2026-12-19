@@ -100,6 +100,9 @@ enable_greeting: false
 # 否则服务端会先触发"无语音断开"而打断听写。
 close_connection_no_voice_time: 600
 wakeup_words:
+  - "你好小安"
+  - "nihaoxiaoan"
+  - "你好小布"
   - "你好小智"
 
 # 小学生学习伙伴人设（聊天模式）。学习模式不经过模型，这里只约束自由聊天。

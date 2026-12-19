@@ -11,7 +11,9 @@
 param(
     [string]$Dest = '\\192.168.1.66\Extend\WorkingExtend\esp32-bin',
     [string]$Language = 'zh-CN',
-    [string]$WakeWord = 'nihaoxiaozhi',
+    [string]$WakeWord = 'wn9_nihaoxiaoan_tts2',
+    [string]$CustomWakeWord = 'ni hao xiao bu',
+    [string]$CustomWakeWordDisplay = '你好小布',
     [string[]]$Only = @()
 )
 
@@ -39,8 +41,25 @@ New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 foreach ($board in $boards) {
     Write-Host ""
     Write-Host "=== $($board.Name)" -ForegroundColor Cyan
-    & python (Join-Path $PSScriptRoot 'build.py') $board.Dir --name $board.Name `
-        --language $Language --wake-word $WakeWord --artifacts $Dest
+    $boardWakeWord = if ($PSBoundParameters.ContainsKey('WakeWord') -or -not $board.ContainsKey('WakeWord')) {
+        $WakeWord
+    } else {
+        $board.WakeWord
+    }
+    $buildArgs = @(
+        $board.Dir,
+        '--name', $board.Name,
+        '--language', $Language,
+        '--wake-word', $boardWakeWord,
+        '--artifacts', $Dest
+    )
+    if ($boardWakeWord -eq 'custom') {
+        $buildArgs += @(
+            '--custom-wake-word', $CustomWakeWord,
+            '--custom-wake-word-display', $CustomWakeWordDisplay
+        )
+    }
+    & python (Join-Path $PSScriptRoot 'build.py') @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "build failed for $($board.Name)" }
 }
 

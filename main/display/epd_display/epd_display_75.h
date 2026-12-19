@@ -60,13 +60,14 @@ public:
     // Push one full page. `frame` must be kFrameBytes long and is copied before
     // the call returns. Returns false when the frame is unusable.
     bool ShowPage(const uint8_t* frame) override;
+    bool ShowPage(const uint8_t* frame, bool allow_partial) override;
 
     // Local status strip values; pass a negative value to hide an item.
     void SetBatteryLevel(int percent);
     void SetTimer(int64_t remaining_seconds, bool running) override;
 
-    // Window refresh of the status strip only. Off by default: the UC8179
-    // partial sequence must be validated on real hardware before it is trusted.
+    // Enables region/status-strip partial refresh. A full refresh is forced for
+    // every 15 partial updates so residual ink does not accumulate.
     void SetPartialRefreshEnabled(bool enabled);
     bool SupportsPartialRefresh() const override { return partial_refresh_enabled_; }
 
@@ -91,6 +92,7 @@ private:
     void HardReset();
     void PanelInit();
     void InitGoodDisplayPanel();
+    void InitPartialPanel();
     void LoadGoodDisplayLut();
 
     void SendCommand(uint8_t command);
@@ -99,7 +101,10 @@ private:
     void WaitBusy(const char* stage);
 
     void PushFrame(const uint8_t* frame);
-    void PushPartialStrip(const uint8_t* frame);
+    bool FindDirtyRect(const uint8_t* current, const uint8_t* previous, int* x1, int* y1, int* x2,
+                       int* y2) const;
+    void PushPartialRegion(const uint8_t* frame, int x1, int y1, int x2, int y2);
+    void SetPartialWindow(int x1, int y1, int x2, int y2);
     void FillFrame(uint8_t value);
     void ComposeLocked();
     void DrawStatusLocked();
@@ -125,6 +130,7 @@ private:
     bool timer_running_ = false;
 
     bool initialized_ = false;
+    bool have_displayed_frame_ = false;
     bool dirty_ = false;
     // True when page_ changed, so the next refresh must cover the whole panel.
     bool page_dirty_ = true;

@@ -20,8 +20,7 @@
  * study-ai/study-s3-epaper75, with two differences:
  *
  *   - Audio stays on the two-bus simplex wiring the 1.8" TFT build already
- *     uses (microphone GPIO4/5/6, amplifier GPIO7/15/16), so the board only
- *     needs the eight display wires added, not a rewire of the audio side.
+ *     uses (microphone now moved to GPIO47/21/1, amplifier GPIO7/15/16).
  *   - Because GPIO7 is the amplifier's data line on this wiring, the panel's
  *     BUSY line moves to GPIO14. That is the one pin that differs from
  *     study-s3-epaper75; everything else is the same.

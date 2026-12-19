@@ -35,7 +35,8 @@ public:
     void Prev();
     void ToggleAnswer();
     void PlayCurrentAudio();
-    void StartPomodoro(int minutes);
+    void StartPomodoro(int minutes, std::string music_url = "",
+                       std::string music_title = "");
     void StopPomodoro();
 
     // Dictation session (firmware side): fetch the queue, play each word's
@@ -137,6 +138,8 @@ private:
 
     int pomodoro_remaining_s_ = 0;
     bool pomodoro_running_ = false;
+    std::string pending_music_url_;
+    std::string pending_music_title_;
 
     // Dictation session state.
     std::vector<DictationItem> dictation_;

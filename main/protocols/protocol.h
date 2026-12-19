@@ -13,6 +13,7 @@ struct AudioStreamPacket {
     uint32_t timestamp = 0;
     uint32_t playback_id = 0;
     uint32_t media_position_ms = 0;
+    uint8_t gain_percent = 100;
     std::vector<uint8_t> payload;
 };
 

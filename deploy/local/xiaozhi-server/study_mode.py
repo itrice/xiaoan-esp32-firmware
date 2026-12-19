@@ -27,6 +27,7 @@ handle_study_command），命中学习命令时模型根本不运行；学习期
 import asyncio
 import json
 import os
+import random
 import re
 import time
 import tempfile
@@ -45,10 +46,25 @@ GAP_SECONDS = max(0.0, float(os.environ.get("STUDY_GAP_SECONDS", "2")))
 IDLE_SECONDS = max(30, int(os.environ.get("STUDY_IDLE_SECONDS", "180")))
 MAX_ITEMS = max(1, int(os.environ.get("STUDY_MAX_ITEMS", "25")))
 MENU_TIMEOUT_SECONDS = 30
+STUDY_MEDIA_BASE_URL = os.environ.get(
+    "STUDY_MEDIA_BASE_URL", "http://192.168.1.111:8003"
+).rstrip("/")
 
 REMIND_DICTATION = "现在是学习时间，请专心听写"
 REMIND_MATH = "现在是学习时间，请专心做作业"
 REMIND_COOLDOWN = 15.0
+COMPLETION_PHRASES = (
+    "太棒了，今天又完成了一项小挑战！",
+    "做得真不错，给你点个赞！",
+    "真厉害，我们下次继续加油！",
+    "完成得很好，辛苦啦！",
+)
+EARLY_END_PHRASES = (
+    "好的，今天先到这里，休息一下吧。",
+    "知道了，先停在这里，下次再继续。",
+    "好的，先休息一下吧。",
+    "今天先到这里吧。",
+)
 
 _SUBJECT_WORDS = (
     (("语文", "中文", "生字", "字词", "听写语文"), "chinese"),
@@ -62,6 +78,52 @@ HOME_COMMANDS = (
     "显示首页", "回到首页", "返回首页", "打开首页", "看首页", "首页",
     "显示主页", "回到主页", "返回主页", "打开主页", "看主页", "主页",
 )
+SLEEP_COMMANDS = (
+    "小布安静",
+    "小布请安静",
+    "请小布安静",
+)
+POMODORO_DEFAULT_MINUTES = 25
+POMODORO_TRACKS = (
+    {
+        "title": "晨光",
+        "url": f"{STUDY_MEDIA_BASE_URL}/music/pomodoro/morning-light.ogg",
+    },
+    {
+        "title": "微风",
+        "url": f"{STUDY_MEDIA_BASE_URL}/music/pomodoro/gentle-breeze.ogg",
+    },
+    {
+        "title": "书页",
+        "url": f"{STUDY_MEDIA_BASE_URL}/music/pomodoro/quiet-page.ogg",
+    },
+)
+POMODORO_START_COMMANDS = (
+    "开始番茄钟",
+    "开始番茄时钟",
+    "启动番茄钟",
+    "启动番茄时钟",
+    "开始专注",
+    "来个番茄钟",
+    "来一个番茄钟",
+)
+POMODORO_STOP_COMMANDS = (
+    "停止番茄钟",
+    "结束番茄钟",
+    "取消番茄钟",
+    "停止专注",
+    "结束专注",
+)
+MUSIC_NEXT_COMMANDS = ("下一首", "换一首", "切歌", "换首音乐")
+MUSIC_STOP_COMMANDS = (
+    "停止播放",
+    "停止音乐",
+    "结束播放",
+    "关闭音乐",
+    "别放音乐",
+)
+MUSIC_PAUSE_COMMANDS = ("暂停音乐", "暂停播放")
+MUSIC_RESUME_COMMANDS = ("继续播放", "恢复音乐", "继续音乐", "继续放音乐")
 
 DICTATION_COMMANDS = (
     (("听写完成", "听写结束", "结束听写", "写完了", "完成听写", "不听了"), "finish"),
@@ -81,6 +143,7 @@ MATH_COMMANDS = (
 )
 
 _PUNCT = re.compile(r"[\s。，、！？,.!?\"'“”‘’：:；;（）()\[\]【】]")
+_POMODORO_MINUTES = re.compile(r"(\d{1,3})\s*分钟")
 
 
 # --------------------------------------------------------------------------
@@ -561,6 +624,18 @@ async def _show_home(conn, speech="好的，已显示首页"):
         await _speak_text(conn, speech)
 
 
+async def _enter_sleep(conn):
+    """Reset the server session and ask the device to enter quiet sleep mode."""
+    state = getattr(conn, "study_state", "chat")
+    conn.study_token = getattr(conn, "study_token", 0) + 1
+    _cancel_tasks(conn)
+    _reset_state(conn)
+    _fire_device_tool(conn, "self.study.set_mode", {"active": False})
+    _fire_device_tool(conn, "self.study.status_text", {"text": ""})
+    _fire_device_tool(conn, "self.device.enter_sleep", {})
+    conn.logger.bind(tag=TAG).info(f"学习模式：进入睡眠（原状态 {state}）")
+
+
 async def _ask_subject(conn):
     _cancel_tasks(conn)
     conn.study_state = "menu"
@@ -608,6 +683,99 @@ def _match_command(table, normalized):
     return None
 
 
+def _completion_phrase():
+    return random.choice(COMPLETION_PHRASES)
+
+
+def _early_end_phrase():
+    return random.choice(EARLY_END_PHRASES)
+
+
+def _on_last_item(conn):
+    items = getattr(conn, "study_items", ())
+    index = getattr(conn, "study_index", 0)
+    return bool(items) and index + 1 >= len(items)
+
+
+def _pomodoro_minutes(text):
+    match = _POMODORO_MINUTES.search(text or "")
+    if not match:
+        return POMODORO_DEFAULT_MINUTES
+    return max(1, min(120, int(match.group(1))))
+
+
+def _is_pomodoro_start(text):
+    if any(word in text for word in POMODORO_START_COMMANDS):
+        return True
+    has_timer = "番茄钟" in text or "番茄时钟" in text
+    has_start = any(word in text for word in ("开始", "启动", "来个", "来一个"))
+    return has_timer and (has_start or _POMODORO_MINUTES.search(text) is not None)
+
+
+def _music_track(conn, advance=False):
+    index = getattr(conn, "pomodoro_music_index", 0)
+    if not isinstance(index, int) or not 0 <= index < len(POMODORO_TRACKS):
+        index = 0
+    if advance:
+        index = (index + 1) % len(POMODORO_TRACKS)
+    conn.pomodoro_music_index = index
+    return POMODORO_TRACKS[index]
+
+
+def _handle_pomodoro_command(conn, normalized):
+    """Handle timer and music commands without involving the language model."""
+    if any(word in normalized for word in POMODORO_STOP_COMMANDS):
+        _fire_device_tool(conn, "self.pomodoro.stop", {})
+        conn.logger.bind(tag=TAG).info("番茄钟：停止计时和背景音乐")
+        return True
+
+    if _is_pomodoro_start(normalized):
+        minutes = _pomodoro_minutes(normalized)
+        track = _music_track(conn)
+        _fire_device_tool(
+            conn,
+            "self.pomodoro.start",
+            {
+                "minutes": minutes,
+                "music_url": track["url"],
+                "music_title": track["title"],
+            },
+        )
+        conn.logger.bind(tag=TAG).info(
+            f"番茄钟：开始 {minutes} 分钟，背景音乐 {track['title']}（{track['url']}）"
+        )
+        return True
+
+    if any(word in normalized for word in MUSIC_NEXT_COMMANDS):
+        track = _music_track(conn, advance=True)
+        _fire_device_tool(
+            conn,
+            "self.music.next",
+            {"url": track["url"], "title": track["title"]},
+        )
+        conn.logger.bind(tag=TAG).info(
+            f"番茄钟：后端切歌到 {track['title']}（{track['url']}）"
+        )
+        return True
+
+    if any(word in normalized for word in MUSIC_STOP_COMMANDS):
+        _fire_device_tool(conn, "self.music.stop", {})
+        conn.logger.bind(tag=TAG).info("番茄钟：停止背景音乐，计时继续")
+        return True
+
+    if any(word in normalized for word in MUSIC_PAUSE_COMMANDS):
+        _fire_device_tool(conn, "self.music.pause", {})
+        conn.logger.bind(tag=TAG).info("番茄钟：暂停背景音乐")
+        return True
+
+    if any(word in normalized for word in MUSIC_RESUME_COMMANDS):
+        _fire_device_tool(conn, "self.music.resume", {})
+        conn.logger.bind(tag=TAG).info("番茄钟：恢复背景音乐")
+        return True
+
+    return False
+
+
 # --------------------------------------------------------------------------
 # 入口
 # --------------------------------------------------------------------------
@@ -619,9 +787,18 @@ async def handle_study_command(conn, text):
 
     state = getattr(conn, "study_state", "chat")
 
+    # Sleeping is intentionally silent. The device closes the audio channel in
+    # response to the MCP call above and re-arms its local wake word.
+    if any(word in normalized for word in SLEEP_COMMANDS):
+        await _enter_sleep(conn)
+        return True
+
     # Home is a global command: it works from chat, menu, dictation and math.
     if any(word in normalized for word in HOME_COMMANDS):
         await _show_home(conn)
+        return True
+
+    if _handle_pomodoro_command(conn, normalized):
         return True
 
     # 菜单状态：只认科目，未识别就重复提示（不返回聊天）
@@ -655,14 +832,17 @@ async def handle_study_command(conn, text):
 
         conn.study_last_active = time.time()
         if action == "exit":
-            await _end_session(conn, "已退出学习")
+            await _end_session(conn, _early_end_phrase())
         elif action == "finish":
-            await _end_session(conn, "听写结束，真棒")
+            await _end_session(
+                conn,
+                _completion_phrase() if _on_last_item(conn) else _early_end_phrase(),
+            )
         elif action == "repeat":
             _launch_word(conn)
         elif action == "next":
             if conn.study_index + 1 >= len(conn.study_items):
-                await _end_session(conn, "听写结束，真棒")
+                await _end_session(conn, _completion_phrase())
                 return True
             conn.study_index += 1
             _fire_device_tool(
@@ -691,9 +871,12 @@ async def handle_study_command(conn, text):
 
         conn.study_last_active = time.time()
         if action == "exit":
-            await _end_session(conn, "已退出学习")
+            await _end_session(conn, _early_end_phrase())
         elif action == "finish":
-            await _end_session(conn, "数学作业完成，辛苦了")
+            await _end_session(
+                conn,
+                _completion_phrase() if _on_last_item(conn) else _early_end_phrase(),
+            )
         elif action == "answer":
             conn.study_showing_answer = True
             await _show_math_page(conn)
@@ -702,7 +885,7 @@ async def handle_study_command(conn, text):
             await _show_math_page(conn)
         elif action == "next":
             if conn.study_index + 1 >= len(conn.study_items):
-                await _end_session(conn, "数学作业完成，辛苦了")
+                await _end_session(conn, _completion_phrase())
                 return True
             conn.study_index += 1
             conn.study_showing_answer = False

@@ -42,6 +42,9 @@ services:
       - ./data:/opt/xiaozhi-esp32-server/data
       - ./study_mode.py:/opt/xiaozhi-esp32-server/core/handle/study_mode.py:ro
       - ./receiveAudioHandle.py:/opt/xiaozhi-esp32-server/core/handle/receiveAudioHandle.py:ro
+      # Serve backend-selected pomodoro music at /music/pomodoro/*.ogg.
+      - ./http_server.py:/opt/xiaozhi-esp32-server/core/http_server.py:ro
+      - ./pomodoro_music:/opt/xiaozhi-esp32-server/pomodoro_music:ro
       # 音乐插件替代上游 play_music：按歌名（而不是相对路径）匹配，
       # 地址见 tools/build_music_library.py 生成的扁平符号链接库。
       - ./play_music_local.py:/opt/xiaozhi-esp32-server/plugins_func/functions/play_music.py:ro

@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 #include <esp_timer.h>
 
+#include <atomic>
 #include <string>
 #include <mutex>
 #include <deque>
@@ -20,6 +21,7 @@
 #include "device_state.h"
 #include "device_state_machine.h"
 #include "notify/notify_player.h"
+#include "music/background_music_player.h"
 
 // Main event bits
 #define MAIN_EVENT_SCHEDULE             (1 << 0)
@@ -111,6 +113,10 @@ public:
     void StopListening();
 
     void Reboot();
+    // Enter quiet sleep mode: close the server audio channel and stay silent
+    // until the local wake-word detector fires again.
+    void EnterSleepMode();
+    bool IsSleepMode() const { return sleep_mode_.load(); }
     void WakeWordInvoke(const std::string& wake_word);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
@@ -124,6 +130,14 @@ public:
     // Stream an OGG/Opus file from a URL through the notification player.
     // Thread-safe: the work is scheduled on the main task.
     void PlayNotificationUrl(const std::string& audio_url);
+    bool PlayBackgroundMusic(const std::string& url, const std::string& title);
+    void StopBackgroundMusic();
+    void PauseBackgroundMusic();
+    void ResumeBackgroundMusic();
+    std::string DescribeBackgroundMusic() const;
+    // A silent voice-control command has been handled by an MCP tool. Leave the
+    // listening turn so local wake-word detection and background music resume.
+    void FinishVoiceCommand();
     AudioService& GetAudioService() { return audio_service_; }
     
     /**
@@ -150,6 +164,7 @@ private:
     std::string startup_wake_word_hint_message_;
     AudioService audio_service_;
     NotifyPlayer notify_player_;
+    BackgroundMusicPlayer background_music_;
     uint32_t notification_playback_id_ = 0;
     std::unique_ptr<Ota> ota_;
 
@@ -162,6 +177,7 @@ private:
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
+    std::atomic<bool> sleep_mode_{false};
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 

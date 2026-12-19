@@ -253,6 +253,14 @@ void McpServer::AddCommonTools() {
                 return board.GetDeviceStatusJson();
             });
 
+    AddTool("self.device.enter_sleep",
+            "Enter quiet sleep mode. Stop speaking and close the conversation, then stay silent "
+            "until the configured local wake word wakes the device.",
+            PropertyList(), [](const PropertyList& properties) -> ReturnValue {
+                Application::GetInstance().EnterSleepMode();
+                return true;
+            });
+
     AddTool("self.audio_speaker.set_volume",
             "Set the volume of the audio speaker. If the current volume is unknown, you must call "
             "`self.get_device_status` tool first and then call this tool.",
