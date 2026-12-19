@@ -14,6 +14,11 @@
 #include "study_client.h"
 #include "study_page_sink.h"
 
+struct cJSON;
+#if CONFIG_STUDY_M1_CORE
+#include "m1_device_core.h"
+#endif
+
 /**
  * Study session state: which item is on screen, whether the answer page is
  * shown, and the pomodoro timer.
@@ -60,6 +65,9 @@ public:
     void StopStudyFromServer();
     bool IsStudyModeActive() const { return study_mode_active_; }
     void ReportStudyKey(const std::string& command);
+    void ShowM1Page(const std::string& page_id);
+    void PlayM1Audio(const std::string& audio_id);
+    void OnM1ProtocolJson(const cJSON* root);
 
     // Human readable state for the MCP tools; never blocks on the network.
     std::string DescribeStatus();
@@ -80,6 +88,9 @@ private:
         kDictationStop,
         kStudyShowPage,
         kStudyStatusText,
+        kM1ShowPage,
+        kM1PlayAudio,
+        kM1StatusText,
     };
 
     struct CommandMessage {
@@ -131,6 +142,11 @@ private:
     // conditional (If-None-Match) and a different page never reuses the ETag.
     std::string server_page_url_;
     std::string server_page_etag_;
+    std::string m1_page_id_;
+    std::string m1_page_etag_;
+#if CONFIG_STUDY_M1_CORE
+    study_m1::DeviceEventQueue m1_events_;
+#endif
 
     // True while the server owns a study session. Written from the MCP task,
     // read from the button task; a plain bool is enough for a UI hint.

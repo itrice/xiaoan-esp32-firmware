@@ -3,6 +3,8 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 
+#include <cJSON.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -96,6 +98,40 @@ void StudyController::Initialize(StudyPageSink* sink) {
 
 void StudyController::RegisterMcpTools() {
     auto& server = McpServer::GetInstance();
+
+#if CONFIG_STUDY_M1_CORE
+    server.AddTool("self.study.show_page", "Show the current opaque learning page.",
+                   PropertyList({Property("page_id", kPropertyTypeString).SetMaxLength(128)}),
+                   [](const PropertyList& properties) -> ToolResult {
+                       const std::string page_id = properties["page_id"].value<std::string>();
+                       if (!study_m1::IsOpaqueId(page_id)) {
+                           return std::unexpected(std::string("invalid page_id"));
+                       }
+                       StudyController::GetInstance().ShowM1Page(page_id);
+                       return std::string("ok");
+                   });
+    server.AddTool(
+        "self.study.play_dictation_audio", "Play dictation audio for the current session.",
+        PropertyList({Property("audio_id", kPropertyTypeString).SetMaxLength(128),
+                      Property("rate", kPropertyTypeString, std::string("normal")).SetMaxLength(8)}),
+        [](const PropertyList& properties) -> ToolResult {
+            const std::string audio_id = properties["audio_id"].value<std::string>();
+            const std::string rate = properties["rate"].value<std::string>();
+            if (!study_m1::IsOpaqueId(audio_id) || rate != "normal") {
+                return std::unexpected(std::string("invalid audio request"));
+            }
+            StudyController::GetInstance().PlayM1Audio(audio_id);
+            return std::string("playing");
+        });
+    server.AddTool("self.study.status_text", "Show a short status on the panel.",
+                   PropertyList({Property("text", kPropertyTypeString).SetMaxLength(32)}),
+                   [](const PropertyList& properties) -> ToolResult {
+                       StudyController::GetInstance().ShowStatusFromServer(
+                           properties["text"].value<std::string>());
+                       return std::string("ok");
+                   });
+    return;
+#endif
 
     server.AddTool("self.study.next", "Show the next item on the e-paper display.", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
@@ -313,6 +349,14 @@ void StudyController::ShowPageFromServer(const std::string& url) {
     EnqueueText(Command::kStudyShowPage, url);
 }
 
+void StudyController::ShowM1Page(const std::string& page_id) {
+    EnqueueText(Command::kM1ShowPage, page_id);
+}
+
+void StudyController::PlayM1Audio(const std::string& audio_id) {
+    EnqueueText(Command::kM1PlayAudio, audio_id);
+}
+
 void StudyController::ShowStatusFromServer(const std::string& text) {
     EnqueueText(Command::kStudyStatusText, text);
 }
@@ -331,6 +375,20 @@ void StudyController::ReportStudyKey(const std::string& command) {
     if (command.empty()) {
         return;
     }
+#if CONFIG_STUDY_M1_CORE
+    std::string event_json;
+    std::string event_id;
+    std::string error;
+    const std::string payload = "{\"source\":\"key\",\"command\":\"" + command + "\"}";
+    if (!m1_events_.Add("key_event", payload, &event_id, &error)) {
+        ESP_LOGW(TAG, "key event rejected: %s", error.c_str());
+        return;
+    }
+    if (m1_events_.NextForSend(&event_json)) {
+        Application::GetInstance().SendProtocolJson(event_json);
+    }
+    return;
+#endif
     // Sent as a synthetic spoken command so the server treats a key press exactly
     // like speech: it goes through the same ASR-text gate (study_mode.py) and is
     // rejected the same way when study mode is not active.
@@ -714,7 +772,89 @@ void StudyController::Handle(CommandMessage& message) {
             }
             break;
         }
+
+#if CONFIG_STUDY_M1_CORE
+        case Command::kM1ShowPage: {
+            const std::string page_id(message.text);
+            const bool same_page = page_id == m1_page_id_;
+            std::string response_etag;
+            std::string error;
+            int result = StudyClient::GetInstance().FetchM1Page(
+                page_id, same_page ? m1_page_etag_ : "", frame_, response_etag, error);
+            if (result == 0 && !same_page) {
+                result = StudyClient::GetInstance().FetchM1Page(page_id, "", frame_, response_etag,
+                                                                 error);
+            }
+            if (result == 1) {
+                m1_page_id_ = page_id;
+                m1_page_etag_ = response_etag;
+                if (sink_ != nullptr && !sink_->ShowPage(frame_, false)) {
+                    ESP_LOGE(TAG, "M1 page could not be queued for display");
+                }
+            } else if (result == 0) {
+                ESP_LOGI(TAG, "M1 page unchanged");
+            } else if (result == -2 || result == -3) {
+                m1_page_id_.clear();
+                m1_page_etag_.clear();
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus(result == -2 ? "page stale" : "page expired");
+                }
+            } else if (result == -4) {
+                m1_page_id_.clear();
+                m1_page_etag_.clear();
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus("device auth error");
+                }
+            } else {
+                ESP_LOGE(TAG, "M1 page failed: %s", error.c_str());
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus("page error");
+                }
+            }
+            break;
+        }
+
+        case Command::kM1PlayAudio: {
+            const std::string audio_id(message.text);
+            const std::string url = StudyClient::GetInstance().M1AudioUrl(audio_id, "normal");
+            if (url.empty()) {
+                ESP_LOGE(TAG, "M1 audio unavailable: missing credentials");
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus("audio unavailable");
+                }
+                break;
+            }
+            Application::GetInstance().PlayNotificationUrl(url);
+            break;
+        }
+
+        case Command::kM1StatusText:
+            if (sink_ != nullptr) {
+                sink_->ShowStatus(std::string(message.text));
+            }
+            break;
+#endif
     }
+}
+
+void StudyController::OnM1ProtocolJson(const cJSON* root) {
+#if CONFIG_STUDY_M1_CORE
+    const cJSON* type = cJSON_GetObjectItem(root, "type");
+    const cJSON* event_id = cJSON_GetObjectItem(root, "event_id");
+    if (!cJSON_IsString(type) || !cJSON_IsString(event_id)) {
+        return;
+    }
+    if (strcmp(type->valuestring, "event.ack") == 0) {
+        m1_events_.Acknowledge(event_id->valuestring);
+        std::string next;
+        if (m1_events_.NextForSend(&next)) {
+            Application::GetInstance().SendProtocolJson(next);
+        }
+    } else if (strcmp(type->valuestring, "event.error") == 0) {
+        const cJSON* retryable = cJSON_GetObjectItem(root, "retryable");
+        m1_events_.Reject(event_id->valuestring, cJSON_IsTrue(retryable));
+    }
+#endif
 }
 
 void StudyController::PlayDictationItemLocked() {

@@ -39,6 +39,12 @@ struct DictationItem {
     std::string list_type; // 会写 / 词语 / 单词
 };
 
+struct M1DeviceConfig {
+    std::string agent_origin;
+    std::string device_id;
+    std::string device_token;
+};
+
 /**
  * HTTP access to the study backend.
  *
@@ -74,6 +80,11 @@ public:
 
     // OGG audio for one dictation item: /api/eink/audio?subject=..&id=..
     std::string DictationAudioUrl(const std::string& subject, int item_id) const;
+
+    bool LoadM1Config(M1DeviceConfig& out, std::string& error) const;
+    int FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
+                    std::string& response_etag, std::string& error);
+    std::string M1AudioUrl(const std::string& audio_id, const std::string& rate) const;
 
     static constexpr int kPageWidth = 800;
     static constexpr int kPageHeight = 480;

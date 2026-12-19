@@ -1,5 +1,7 @@
 #include "notify_player.h"
 
+#include "settings.h"
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -186,6 +188,15 @@ void NotifyPlayer::WorkerTask() {
         http->SetTimeout(kHttpTimeoutMs);
         http->SetHeader("Accept", "audio/ogg, application/ogg");
         http->SetHeader("Accept-Encoding", "identity");
+#if CONFIG_STUDY_M1_CORE
+        Settings m1_settings("study_m1");
+        const std::string device_id = m1_settings.GetString("device_id", "");
+        const std::string device_token = m1_settings.GetString("device_token", "");
+        if (!device_id.empty() && !device_token.empty()) {
+            http->SetHeader("Device-Id", device_id);
+            http->SetHeader("Authorization", "Bearer " + device_token);
+        }
+#endif
         auto opened = http->Open("GET", audio_url);
         if (opened) {
             auto status = http->GetStatusCode();

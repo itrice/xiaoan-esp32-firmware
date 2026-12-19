@@ -11,6 +11,9 @@
 #include "system_info.h"
 #include "text_glyph_payload.h"
 #include "websocket_protocol.h"
+#if CONFIG_STUDY_M1_CORE
+#include "study/study_controller.h"
+#endif
 
 #include <driver/gpio.h>
 #include <esp_log.h>
@@ -649,6 +652,9 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingJson([this, display](const cJSON* root) {
+#if CONFIG_STUDY_M1_CORE
+        StudyController::GetInstance().OnM1ProtocolJson(root);
+#endif
         // Parse JSON data
         auto type = cJSON_GetObjectItem(root, "type");
         if (!cJSON_IsString(type)) {
