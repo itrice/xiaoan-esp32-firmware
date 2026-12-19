@@ -116,7 +116,6 @@ elseif(CONFIG_BOARD_TYPE_RETERMINAL_E1001)
     set(BOARD_DIR "study-ai/reterminal-e1001")
     list(APPEND SOURCES
         "display/epd_display/epd_display_75.cc"
-        "study/m1_device_core.cc"
         "study/study_client.cc"
         "study/study_controller.cc"
     )
@@ -125,7 +124,6 @@ elseif(CONFIG_BOARD_TYPE_RETERMINAL_E1001)
 elseif(CONFIG_BOARD_TYPE_STUDY_TFT_18)
     set(BOARD_DIR "study-ai/study-s3-tft18")
     list(APPEND SOURCES
-        "study/m1_device_core.cc"
         "study/study_client.cc"
         "study/study_controller.cc"
     )
@@ -136,7 +134,6 @@ elseif(CONFIG_BOARD_TYPE_STUDY_EPAPER_75)
     set(BOARD_DIR "study-ai/study-s3-epaper75")
     list(APPEND SOURCES
         "display/epd_display/epd_display_75.cc"
-        "study/m1_device_core.cc"
         "study/study_client.cc"
         "study/study_controller.cc"
     )
