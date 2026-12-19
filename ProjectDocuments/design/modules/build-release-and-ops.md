@@ -12,7 +12,7 @@
 
 ```sh
 python3 scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 \
-  --language zh-CN --wake-word nihaoxiaozhi \
+  --language zh-CN --wake-word wn9_nihaoxiaoan_tts2 \
   --ota-url http://192.168.1.111:8003/xiaozhi/ota/ \
   --artifacts /mnt/extend/WorkingExtend/esp32-bin
 ```

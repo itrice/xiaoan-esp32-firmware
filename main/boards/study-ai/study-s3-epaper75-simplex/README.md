@@ -6,7 +6,7 @@
 
 - 板级标识：`type = study-epaper-75-simplex`，`manufacturer = study-ai`
 - 目标芯片：`esp32s3`，16MB Flash + 8MB OPI PSRAM
-- 构建：`python scripts/build.py study-ai/study-s3-epaper75-simplex --name study-epaper-75-simplex --language zh-CN --wake-word custom --custom-wake-word "ni hao xiao bu" --custom-wake-word-display "你好小布"`
+- 构建：`python scripts/build.py study-ai/study-s3-epaper75-simplex --name study-epaper-75-simplex --language zh-CN --wake-word wn9_nihaoxiaoan_tts2`
 
 > 为什么不直接复用 `study-epaper-75`：那块板的 BUSY 在 GPIO7，而本接线下 GPIO7 是
 > I2S 功放的 DIN。引脚不同就是不同硬件，必须用新的板身份，否则 OTA 可能把另一套

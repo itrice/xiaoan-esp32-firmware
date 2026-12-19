@@ -12,7 +12,7 @@
 
 param(
     [string]$Language = 'zh-CN',
-    [string]$WakeWord = 'nihaoxiaozhi',
+    [string]$WakeWord = 'wn9_nihaoxiaoan_tts2',
     [string]$CustomWakeWord = 'ni hao xiao bu',
     [string]$CustomWakeWordDisplay = '你好小布',
     [string]$OutDir = 'dist',
@@ -25,7 +25,7 @@ $ErrorActionPreference = 'Continue'
 
 $boards = @(
     @{ Dir = 'study-ai/study-s3-epaper75'; Name = 'study-epaper-75'; Note = '7.5in e-paper, breadboard audio' },
-    @{ Dir = 'study-ai/study-s3-epaper75-simplex'; Name = 'study-epaper-75-simplex'; Note = '7.5in e-paper, existing TFT simplex audio'; WakeWord = 'custom' },
+    @{ Dir = 'study-ai/study-s3-epaper75-simplex'; Name = 'study-epaper-75-simplex'; Note = '7.5in e-paper, existing TFT simplex audio' },
     @{ Dir = 'study-ai/study-s3-tft18';    Name = 'study-tft-18';    Note = '1.8in TFT fallback' },
     @{ Dir = 'study-ai/reterminal-e1001';  Name = 'reterminal-e1001'; Note = 'Seeed E1001, PDM mic + header amplifier' }
 )
