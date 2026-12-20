@@ -3,6 +3,9 @@
 #include "board.h"
 #include "settings.h"
 #include "system_info.h"
+#if CONFIG_STUDY_M1_CORE
+#include "study/m1_device_config.h"
+#endif
 
 #include <esp_log.h>
 #include <arpa/inet.h>
@@ -80,6 +83,21 @@ bool WebsocketProtocol::OpenAudioChannel() {
     Settings settings("websocket", false);
     std::string url = settings.GetString("url");
     std::string token = settings.GetString("token");
+    std::string device_id = SystemInfo::GetMacAddress();
+#if CONFIG_STUDY_M1_CORE
+    study_m1::DeviceConfig m1_config;
+    std::string m1_error;
+    if (study_m1::LoadDeviceConfig(&m1_config, &m1_error)) {
+        url = m1_config.agent_origin + "/xiaozhi/v1/";
+        token = m1_config.device_token;
+        device_id = m1_config.device_id;
+    } else {
+        url.clear();
+        token.clear();
+        ESP_LOGW(TAG, "M1 device config unavailable: %s", m1_error.c_str());
+        return false;
+    }
+#endif
     int version = settings.GetInt("version");
     if (version != 0) {
         version_ = version;
@@ -102,7 +120,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
         websocket_->SetHeader("Authorization", token.c_str());
     }
     websocket_->SetHeader("Protocol-Version", std::to_string(version_).c_str());
-    websocket_->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
+    websocket_->SetHeader("Device-Id", device_id.c_str());
     websocket_->SetHeader("Client-Id", Board::GetInstance().GetUuid().c_str());
 
     websocket_->OnData([this](const char* data, size_t len, bool binary) {

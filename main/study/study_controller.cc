@@ -91,9 +91,14 @@ void StudyController::Initialize(StudyPageSink* sink) {
 
     partial_refresh_ = (sink != nullptr) && sink->SupportsPartialRefresh();
 
+#if CONFIG_STUDY_M1_CORE
+    ESP_LOGI(TAG, "study controller ready, M1 Agent profile, timer step %ds",
+             partial_refresh_ ? kPomodoroStepSecondsPartial : kPomodoroStepSecondsFull);
+#else
     ESP_LOGI(TAG, "study controller ready, backend %s, timer step %ds",
              StudyClient::GetInstance().base_url().c_str(),
              partial_refresh_ ? kPomodoroStepSecondsPartial : kPomodoroStepSecondsFull);
+#endif
 }
 
 void StudyController::RegisterMcpTools() {
@@ -128,6 +133,13 @@ void StudyController::RegisterMcpTools() {
                    [](const PropertyList& properties) -> ToolResult {
                        StudyController::GetInstance().ShowStatusFromServer(
                            properties["text"].value<std::string>());
+                       return std::string("ok");
+                   });
+    server.AddTool("self.study.set_mode", "Enter or leave the server-owned M1 study session.",
+                   PropertyList({Property("active", kPropertyTypeBoolean, true)}),
+                   [](const PropertyList& properties) -> ToolResult {
+                       StudyController::GetInstance().SetStudyModeFromServer(
+                           properties["active"].value<bool>());
                        return std::string("ok");
                    });
     return;
@@ -350,19 +362,50 @@ void StudyController::ShowPageFromServer(const std::string& url) {
 }
 
 void StudyController::ShowM1Page(const std::string& page_id) {
+#if CONFIG_STUDY_M1_CORE
+    m1_connection_attached_.store(true);
+    if (!m1_key_enabled_.load()) {
+        m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
+        m1_key_enabled_.store(true);
+    }
+#endif
     EnqueueText(Command::kM1ShowPage, page_id);
 }
 
 void StudyController::PlayM1Audio(const std::string& audio_id) {
+#if CONFIG_STUDY_M1_CORE
+    m1_connection_attached_.store(true);
+    if (!m1_key_enabled_.load()) {
+        m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
+        m1_key_enabled_.store(true);
+    }
+    m1_key_dictation_.store(true);
+#endif
     EnqueueText(Command::kM1PlayAudio, audio_id);
 }
 
 void StudyController::ShowStatusFromServer(const std::string& text) {
+#if CONFIG_STUDY_M1_CORE
+    SetM1KeyStateFromStatus(text);
+#endif
     EnqueueText(Command::kStudyStatusText, text);
 }
 
 void StudyController::SetStudyModeFromServer(bool active) {
     study_mode_active_ = active;
+#if CONFIG_STUDY_M1_CORE
+    if (!active) {
+        m1_key_enabled_.store(false);
+        m1_key_dictation_.store(false);
+        m1_key_phase_.store(M1KeyPhase::kIdle);
+        m1_connection_attached_.store(false);
+        std::lock_guard<std::mutex> guard(mutex_);
+        m1_backend_session_id_.clear();
+    } else if (!m1_key_enabled_.load()) {
+        m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
+        m1_key_enabled_.store(true);
+    }
+#endif
     ESP_LOGI(TAG, "study mode %s", active ? "on" : "off");
 }
 
@@ -371,22 +414,121 @@ void StudyController::StopStudyFromServer() {
     EnqueueText(Command::kStudyStatusText, "");
 }
 
+#if CONFIG_STUDY_M1_CORE
+void StudyController::SetM1KeyStateFromStatus(const std::string& status) {
+    // status_text is sent before every MCP page/audio presentation. Reset the
+    // per-presentation dictation hint here; PlayM1Audio raises it again for
+    // dictation while math pages leave it false.
+    m1_key_dictation_.store(false);
+    if (status == "paused") {
+        m1_key_phase_.store(M1KeyPhase::kPaused);
+        m1_key_enabled_.store(true);
+        m1_connection_attached_.store(true);
+        study_mode_active_ = true;
+    } else if (status == "awaiting_response" || status == "active") {
+        m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
+        m1_key_enabled_.store(true);
+        m1_connection_attached_.store(true);
+        study_mode_active_ = true;
+    } else if (status == "completed" || status == "abandoned" || status == "expired" ||
+               status.empty()) {
+        m1_key_phase_.store(M1KeyPhase::kIdle);
+        m1_key_enabled_.store(false);
+        m1_connection_attached_.store(false);
+        study_mode_active_ = false;
+        std::lock_guard<std::mutex> guard(mutex_);
+        m1_backend_session_id_.clear();
+    }
+}
+
+void StudyController::SendNextM1Event() {
+    std::string event_json;
+    if (m1_events_.NextForSend(&event_json)) {
+        Application::GetInstance().SendProtocolJson(event_json);
+    }
+}
+
+void StudyController::EnsureM1ResumeQueued() {
+    std::string session_id;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        session_id = m1_backend_session_id_;
+    }
+    if (session_id.empty() || !study_m1::IsOpaqueId(session_id)) {
+        return;
+    }
+    std::string front_name;
+    if (m1_events_.FrontName(&front_name) && front_name == "resume_session") {
+        return;
+    }
+    const std::string payload = "{\"source\":\"reconnect\",\"session_id\":\"" + session_id + "\"}";
+    std::string error;
+    if (!m1_events_.AddFront("resume_session", payload, nullptr, &error)) {
+        ESP_LOGW(TAG, "M1 resume event rejected: %s", error.c_str());
+    }
+}
+
+void StudyController::ClearM1Page() {
+    m1_page_id_.clear();
+    m1_page_etag_.clear();
+    if (frame_ != nullptr) {
+        memset(frame_, 0xFF, StudyClient::kPageBytes);
+    }
+    if (sink_ != nullptr && frame_ != nullptr) {
+        sink_->ShowPage(frame_, false);
+    }
+}
+#endif
+
+bool StudyController::HandleM1Key() {
+#if CONFIG_STUDY_M1_CORE
+    if (!m1_key_enabled_.load()) {
+        return false;
+    }
+    const M1KeyPhase phase = m1_key_phase_.load();
+    if (phase == M1KeyPhase::kPaused) {
+        ReportStudyKey("resume_session");
+    } else if (phase == M1KeyPhase::kAwaitingResponse && m1_key_dictation_.load()) {
+        ReportStudyKey("request_audio_replay");
+    }
+    // An active math task has no single-key action in the M1 contract. Consume
+    // the click instead of accidentally opening a generic chat channel.
+    return true;
+#else
+    return false;
+#endif
+}
+
 void StudyController::ReportStudyKey(const std::string& command) {
     if (command.empty()) {
         return;
     }
 #if CONFIG_STUDY_M1_CORE
-    std::string event_json;
-    std::string event_id;
-    std::string error;
-    const std::string payload = "{\"source\":\"key\",\"command\":\"" + command + "\"}";
-    if (!m1_events_.Add("key_event", payload, &event_id, &error)) {
-        ESP_LOGW(TAG, "key event rejected: %s", error.c_str());
+    if (command != "request_audio_replay" && command != "resume_session") {
+        ESP_LOGW(TAG, "unsupported M1 key action");
         return;
     }
-    if (m1_events_.NextForSend(&event_json)) {
-        Application::GetInstance().SendProtocolJson(event_json);
+    std::string payload = "{\"source\":\"key\"}";
+    if (command != "resume_session" && !m1_connection_attached_.load()) {
+        EnsureM1ResumeQueued();
     }
+    if (command == "resume_session") {
+        std::string session_id;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            session_id = m1_backend_session_id_;
+        }
+        if (!session_id.empty() && study_m1::IsOpaqueId(session_id)) {
+            payload = "{\"source\":\"key\",\"session_id\":\"" + session_id + "\"}";
+        }
+    }
+    std::string event_id;
+    std::string error;
+    if (!m1_events_.Add(command, payload, &event_id, &error)) {
+        ESP_LOGW(TAG, "M1 key event rejected: %s", error.c_str());
+        return;
+    }
+    SendNextM1Event();
     return;
 #endif
     // Sent as a synthetic spoken command so the server treats a key press exactly
@@ -394,6 +536,14 @@ void StudyController::ReportStudyKey(const std::string& command) {
     // rejected the same way when study mode is not active.
     Application::GetInstance().SendProtocolJson(
         "{\"type\":\"listen\",\"state\":\"detect\",\"text\":\"" + command + "\"}");
+}
+
+void StudyController::OnM1ChannelOpened() {
+#if CONFIG_STUDY_M1_CORE
+    m1_connection_attached_.store(false);
+    EnsureM1ResumeQueued();
+    SendNextM1Event();
+#endif
 }
 
 void StudyController::Enqueue(Command command, int value) {
@@ -783,30 +933,37 @@ void StudyController::Handle(CommandMessage& message) {
                 page_id, same_page ? m1_page_etag_ : "", frame_, response_etag, error);
             if (result == 0 && !same_page) {
                 result = StudyClient::GetInstance().FetchM1Page(page_id, "", frame_, response_etag,
-                                                                 error);
+                                                                error);
             }
             if (result == 1) {
-                m1_page_id_ = page_id;
-                m1_page_etag_ = response_etag;
                 if (sink_ != nullptr && !sink_->ShowPage(frame_, false)) {
                     ESP_LOGE(TAG, "M1 page could not be queued for display");
+                } else {
+                    m1_page_id_ = page_id;
+                    m1_page_etag_ = response_etag;
                 }
             } else if (result == 0) {
                 ESP_LOGI(TAG, "M1 page unchanged");
             } else if (result == -2 || result == -3) {
-                m1_page_id_.clear();
-                m1_page_etag_.clear();
+                // Stale or expired content must never remain on the panel: it
+                // may already show the previous task or an answer snapshot.
+                ClearM1Page();
                 if (sink_ != nullptr) {
                     sink_->ShowStatus(result == -2 ? "page stale" : "page expired");
                 }
             } else if (result == -4) {
-                m1_page_id_.clear();
-                m1_page_etag_.clear();
+                ClearM1Page();
                 if (sink_ != nullptr) {
                     sink_->ShowStatus("device auth error");
                 }
+            } else if (result == -5) {
+                ESP_LOGW(TAG, "M1 page service unavailable");
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus("page unavailable");
+                }
             } else {
                 ESP_LOGE(TAG, "M1 page failed: %s", error.c_str());
+                ClearM1Page();
                 if (sink_ != nullptr) {
                     sink_->ShowStatus("page error");
                 }
@@ -845,14 +1002,23 @@ void StudyController::OnM1ProtocolJson(const cJSON* root) {
         return;
     }
     if (strcmp(type->valuestring, "event.ack") == 0) {
-        m1_events_.Acknowledge(event_id->valuestring);
-        std::string next;
-        if (m1_events_.NextForSend(&next)) {
-            Application::GetInstance().SendProtocolJson(next);
+        if (m1_key_enabled_.load()) {
+            const cJSON* session_id = cJSON_GetObjectItem(root, "session_id");
+            if (cJSON_IsString(session_id) && study_m1::IsOpaqueId(session_id->valuestring)) {
+                std::lock_guard<std::mutex> guard(mutex_);
+                m1_backend_session_id_ = session_id->valuestring;
+            }
+            m1_connection_attached_.store(true);
+        }
+        if (m1_events_.Acknowledge(event_id->valuestring)) {
+            SendNextM1Event();
         }
     } else if (strcmp(type->valuestring, "event.error") == 0) {
         const cJSON* retryable = cJSON_GetObjectItem(root, "retryable");
-        m1_events_.Reject(event_id->valuestring, cJSON_IsTrue(retryable));
+        const bool keep_for_retry = cJSON_IsTrue(retryable);
+        if (m1_events_.Reject(event_id->valuestring, keep_for_retry) && !keep_for_retry) {
+            SendNextM1Event();
+        }
     }
 #endif
 }

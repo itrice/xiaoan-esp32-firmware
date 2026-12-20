@@ -6,6 +6,9 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
+#if CONFIG_STUDY_M1_CORE
+#include <atomic>
+#endif
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -65,8 +68,13 @@ public:
     void StopStudyFromServer();
     bool IsStudyModeActive() const { return study_mode_active_; }
     void ReportStudyKey(const std::string& command);
+    // Coordinates the single hardware key with the server-driven M1 session.
+    // Returns true when the press was consumed as a learning intent (or safely
+    // ignored while a non-dictation task is active).
+    bool HandleM1Key();
     void ShowM1Page(const std::string& page_id);
     void PlayM1Audio(const std::string& audio_id);
+    void OnM1ChannelOpened();
     void OnM1ProtocolJson(const cJSON* root);
 
     // Human readable state for the MCP tools; never blocks on the network.
@@ -120,6 +128,17 @@ private:
     void EnqueueText(Command command, const std::string& text);
     void ScheduleRetry();
     void CancelRetry();
+#if CONFIG_STUDY_M1_CORE
+    enum class M1KeyPhase : uint8_t {
+        kIdle,
+        kAwaitingResponse,
+        kPaused,
+    };
+    void SetM1KeyStateFromStatus(const std::string& status);
+    void SendNextM1Event();
+    void EnsureM1ResumeQueued();
+    void ClearM1Page();
+#endif
 
     StudyPageSink* sink_ = nullptr;
     QueueHandle_t commands_ = nullptr;
@@ -148,6 +167,11 @@ private:
     std::string m1_page_etag_;
 #if CONFIG_STUDY_M1_CORE
     study_m1::DeviceEventQueue m1_events_;
+    std::atomic<bool> m1_key_enabled_{false};
+    std::atomic<bool> m1_key_dictation_{false};
+    std::atomic<M1KeyPhase> m1_key_phase_{M1KeyPhase::kIdle};
+    std::atomic<bool> m1_connection_attached_{false};
+    std::string m1_backend_session_id_;
 #endif
 
     // True while the server owns a study session. Written from the MCP task,

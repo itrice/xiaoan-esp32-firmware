@@ -1,5 +1,11 @@
 #include "study_client.h"
 
+#if CONFIG_STUDY_M1_CORE
+#include "m1_device_config.h"
+#include "m1_device_core.h"
+#endif
+#include "settings.h"
+
 #include <esp_http_client.h>
 #include <esp_log.h>
 
@@ -7,8 +13,6 @@
 
 #include <cstring>
 #include <utility>
-
-#include "settings.h"
 
 #define TAG "StudyClient"
 
@@ -20,10 +24,6 @@ namespace {
 constexpr char kDefaultBaseUrl[] = "http://192.168.1.66:3000";
 constexpr char kNamespace[] = "study";
 constexpr char kBaseUrlKey[] = "base_url";
-constexpr char kM1Namespace[] = "study_m1";
-constexpr char kM1AgentOriginKey[] = "agent_origin";
-constexpr char kM1DeviceIdKey[] = "device_id";
-constexpr char kM1DeviceTokenKey[] = "device_token";
 constexpr int kHttpTimeoutMs = 10000;
 constexpr size_t kMaxQueueBytes = 256 * 1024;
 
@@ -41,6 +41,14 @@ int JsonInt(const cJSON* object, const char* key, int fallback) {
         return static_cast<int>(item->valuedouble);
     }
     return fallback;
+}
+
+std::string HttpHeader(esp_http_client_handle_t client, const char* name) {
+    char* value = nullptr;
+    if (esp_http_client_get_header(client, name, &value) == ESP_OK && value != nullptr) {
+        return value;
+    }
+    return {};
 }
 
 }  // namespace
@@ -397,37 +405,23 @@ std::string StudyClient::DictationAudioUrl(const std::string& subject, int item_
     return Resolve("/api/eink/audio?subject=" + subject + "&id=" + std::to_string(item_id));
 }
 
-bool StudyClient::LoadM1Config(M1DeviceConfig& out, std::string& error) const {
-    Settings settings(kM1Namespace);
-    out.agent_origin = settings.GetString(kM1AgentOriginKey, "");
-    out.device_id = settings.GetString(kM1DeviceIdKey, "");
-    out.device_token = settings.GetString(kM1DeviceTokenKey, "");
-    while (!out.agent_origin.empty() && out.agent_origin.back() == '/') {
-        out.agent_origin.pop_back();
-    }
-    if (out.agent_origin.rfind("http://", 0) != 0 &&
-        out.agent_origin.rfind("https://", 0) != 0) {
-        error = "invalid agent origin";
-        return false;
-    }
-    if (out.device_id.empty() || out.device_token.empty()) {
-        error = "missing device credentials";
-        return false;
-    }
-    return true;
-}
-
+#if CONFIG_STUDY_M1_CORE
 int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
                              std::string& response_etag, std::string& error) {
+    error.clear();
+    response_etag.clear();
     if (frame == nullptr) {
         error = "null page buffer";
         return -1;
     }
-    M1DeviceConfig config_values;
-    if (!LoadM1Config(config_values, error)) {
+    if (!study_m1::IsOpaqueId(page_id)) {
+        error = "invalid page id";
         return -4;
     }
-    response_etag.clear();
+    study_m1::DeviceConfig config_values;
+    if (!study_m1::LoadDeviceConfig(&config_values, &error)) {
+        return -4;
+    }
     const std::string url = config_values.agent_origin + "/device/v1/pages/" + page_id;
     esp_http_client_config_t config = {};
     config.url = url.c_str();
@@ -441,6 +435,7 @@ int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag
     }
     const std::string authorization = "Bearer " + config_values.device_token;
     esp_http_client_set_header(client, "Accept", "application/octet-stream");
+    esp_http_client_set_header(client, "Accept-Encoding", "identity");
     esp_http_client_set_header(client, "Authorization", authorization.c_str());
     esp_http_client_set_header(client, "Device-Id", config_values.device_id.c_str());
     if (!etag.empty()) {
@@ -450,26 +445,16 @@ int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag
     if (esp_http_client_open(client, 0) == ESP_OK) {
         esp_http_client_fetch_headers(client);
         const int status = esp_http_client_get_status_code(client);
-        if (status == 304) {
-            result = 0;
-        } else if (status == 409 || status == 410 || status == 401 || status == 403) {
-            result = status == 409 ? -2 : (status == 410 ? -3 : -4);
-            error = "page http " + std::to_string(status);
-        } else if (status != 200) {
-            error = "page http " + std::to_string(status);
-        } else if (!esp_http_client_is_chunked_response(client) &&
-                   esp_http_client_get_content_length(client) != kPageBytes) {
-            error = "invalid page content length";
-        } else {
-            char* content_encoding = nullptr;
-            if (esp_http_client_get_header(client, "Content-Encoding", &content_encoding) == ESP_OK &&
-                content_encoding != nullptr && content_encoding[0] != '\0' &&
-                strcmp(content_encoding, "identity") != 0) {
-                error = "compressed learning page is not supported";
-                esp_http_client_close(client);
-                esp_http_client_cleanup(client);
-                return -1;
-            }
+        const bool chunked = esp_http_client_is_chunked_response(client);
+        const int64_t content_length = chunked ? -1 : esp_http_client_get_content_length(client);
+        std::string etag_value = HttpHeader(client, "ETag");
+        if (etag_value.empty()) {
+            etag_value = HttpHeader(client, "X-Etag");
+        }
+        const auto disposition = study_m1::ClassifyPageResponse(
+            status, content_length, HttpHeader(client, "Content-Type"),
+            HttpHeader(client, "Content-Encoding"), etag_value, !etag.empty(), &error);
+        if (disposition == study_m1::PageDisposition::kAccept && status == 200) {
             int total = 0;
             while (total < kPageBytes) {
                 const int read = esp_http_client_read(
@@ -479,14 +464,35 @@ int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag
                 }
                 total += read;
             }
-            char* etag_value = nullptr;
-            if (total == kPageBytes && esp_http_client_get_header(client, "ETag", &etag_value) == ESP_OK &&
-                etag_value != nullptr && etag_value[0] != '\0') {
+            if (total != kPageBytes) {
+                error = total < kPageBytes ? "short page" : "oversized page";
+            } else if (chunked) {
+                char extra = 0;
+                const int extra_read = esp_http_client_read(client, &extra, 1);
+                if (extra_read != 0) {
+                    error = extra_read > 0 ? "oversized page" : "page read failed";
+                } else {
+                    response_etag = etag_value;
+                    result = 1;
+                }
+            } else {
                 response_etag = etag_value;
                 result = 1;
-            } else {
-                error = total == kPageBytes ? "missing page ETag" : "short page";
             }
+        } else if (disposition == study_m1::PageDisposition::kAccept) {
+            error = "unexpected page status";
+        } else if (disposition == study_m1::PageDisposition::kNotModified) {
+            result = 0;
+        } else if (disposition == study_m1::PageDisposition::kStale) {
+            result = -2;
+        } else if (disposition == study_m1::PageDisposition::kExpired) {
+            result = -3;
+        } else if (disposition == study_m1::PageDisposition::kUnauthorized) {
+            result = -4;
+        } else if (disposition == study_m1::PageDisposition::kUnavailable) {
+            result = -5;
+        } else if (error.empty()) {
+            error = "page http " + std::to_string(status);
         }
         esp_http_client_close(client);
     } else {
@@ -497,10 +503,22 @@ int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag
 }
 
 std::string StudyClient::M1AudioUrl(const std::string& audio_id, const std::string& rate) const {
-    M1DeviceConfig config;
-    std::string error;
-    if (!LoadM1Config(config, error)) {
+    if (rate != "normal" || !study_m1::IsOpaqueId(audio_id)) {
         return {};
     }
-    return config.agent_origin + "/device/v1/audio/" + audio_id + "?rate=normal";
+    study_m1::DeviceConfig config;
+    std::string error;
+    if (!study_m1::LoadDeviceConfig(&config, &error)) {
+        return {};
+    }
+    return config.agent_origin + "/device/v1/audio/" + audio_id + "?rate=" + rate;
 }
+#else
+int StudyClient::FetchM1Page(const std::string&, const std::string&, uint8_t*, std::string&,
+                             std::string& error) {
+    error = "M1 core is not enabled for this board";
+    return -1;
+}
+
+std::string StudyClient::M1AudioUrl(const std::string&, const std::string&) const { return {}; }
+#endif

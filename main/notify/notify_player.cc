@@ -1,6 +1,9 @@
 #include "notify_player.h"
 
-#include "settings.h"
+#if CONFIG_STUDY_M1_CORE
+#include "study/m1_device_config.h"
+#include "study/m1_device_core.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -183,19 +186,26 @@ void NotifyPlayer::WorkerTask() {
     }
 
     bool success = false;
+    bool permitted = true;
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
-    if (http) {
+#if CONFIG_STUDY_M1_CORE
+    study_m1::DeviceConfig m1_config;
+    std::string m1_error;
+    if (!study_m1::LoadDeviceConfig(&m1_config, &m1_error)) {
+        ESP_LOGE(TAG, "M1 audio rejected: %s", m1_error.c_str());
+        permitted = false;
+    } else if (!study_m1::IsAgentAudioUrl(audio_url, m1_config.agent_origin)) {
+        ESP_LOGE(TAG, "M1 audio URL is outside the allowed Agent audio route");
+        permitted = false;
+    }
+#endif
+    if (http && permitted) {
         http->SetTimeout(kHttpTimeoutMs);
         http->SetHeader("Accept", "audio/ogg, application/ogg");
         http->SetHeader("Accept-Encoding", "identity");
 #if CONFIG_STUDY_M1_CORE
-        Settings m1_settings("study_m1");
-        const std::string device_id = m1_settings.GetString("device_id", "");
-        const std::string device_token = m1_settings.GetString("device_token", "");
-        if (!device_id.empty() && !device_token.empty()) {
-            http->SetHeader("Device-Id", device_id);
-            http->SetHeader("Authorization", "Bearer " + device_token);
-        }
+        http->SetHeader("Device-Id", m1_config.device_id);
+        http->SetHeader("Authorization", "Bearer " + m1_config.device_token);
 #endif
         auto opened = http->Open("GET", audio_url);
         if (opened) {

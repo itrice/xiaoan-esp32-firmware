@@ -39,12 +39,6 @@ struct DictationItem {
     std::string list_type; // 会写 / 词语 / 单词
 };
 
-struct M1DeviceConfig {
-    std::string agent_origin;
-    std::string device_id;
-    std::string device_token;
-};
-
 /**
  * HTTP access to the study backend.
  *
@@ -81,7 +75,15 @@ public:
     // OGG audio for one dictation item: /api/eink/audio?subject=..&id=..
     std::string DictationAudioUrl(const std::string& subject, int item_id) const;
 
-    bool LoadM1Config(M1DeviceConfig& out, std::string& error) const;
+    // M1 Agent proxy. Return values:
+    //   1 = a new 48,000-byte page was loaded into `frame`
+    //   0 = 304 for the same cached page; `frame` and ETag remain unchanged
+    //  -1 = malformed response or transport error
+    //  -2 = page is stale (409)
+    //  -3 = page expired (410)
+    //  -4 = missing/invalid device credentials or 401/403
+    //  -5 = transient service unavailable (429/5xx)
+    // Only result 1 permits a new page to reach the panel.
     int FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
                     std::string& response_etag, std::string& error);
     std::string M1AudioUrl(const std::string& audio_id, const std::string& rate) const;

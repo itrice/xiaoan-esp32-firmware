@@ -4,6 +4,9 @@
 #include "protocols/protocol.h"
 #include "settings.h"
 #include "system_info.h"
+#if CONFIG_STUDY_M1_CORE
+#include "study/m1_device_config.h"
+#endif
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -106,7 +109,19 @@ std::unique_ptr<Http> Ota::SetupHttp() {
     auto http = network->CreateHttp(0);
     auto user_agent = SystemInfo::GetUserAgent();
     http->SetHeader("Activation-Version", has_serial_number_ ? "2" : "1");
+#if CONFIG_STUDY_M1_CORE
+    study_m1::DeviceConfig m1_config;
+    std::string m1_error;
+    if (study_m1::LoadDeviceConfig(&m1_config, &m1_error)) {
+        http->SetHeader("Authorization", "Bearer " + m1_config.device_token);
+        http->SetHeader("Device-Id", m1_config.device_id);
+    } else {
+        ESP_LOGW(TAG, "M1 device config unavailable: %s", m1_error.c_str());
+        http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
+    }
+#else
     http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
+#endif
     http->SetHeader("Client-Id", board.GetUuid());
     if (has_serial_number_) {
         http->SetHeader("Serial-Number", serial_number_.c_str());
@@ -179,7 +194,7 @@ NetworkResult<> Ota::CheckVersion() {
     // Response: { "firmware": { "version": "1.0.0", "url": "http://" } }
     // Parse the JSON response and check if the version is newer
     // If it is, set has_new_version_ to true and store the new version and URL
-    
+
     cJSON *root = cJSON_Parse(data.c_str());
     if (root == NULL) {
         ESP_LOGE(TAG, "Failed to parse JSON response");
