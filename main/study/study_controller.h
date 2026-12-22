@@ -72,8 +72,10 @@ public:
     // Returns true when the press was consumed as a learning intent (or safely
     // ignored while a non-dictation task is active).
     bool HandleM1Key();
+#if CONFIG_STUDY_M1_CORE
     void ShowM1Page(const std::string& page_id);
     void PlayM1Audio(const std::string& audio_id);
+#endif
     void OnM1ChannelOpened();
     void OnM1ProtocolJson(const cJSON* root);
     // Starts the device-initiated QR pairing flow when no device token is

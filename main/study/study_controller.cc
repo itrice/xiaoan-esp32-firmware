@@ -468,28 +468,26 @@ void StudyController::ShowPageFromServer(const std::string& url) {
     EnqueueText(Command::kStudyShowPage, url);
 }
 
-void StudyController::ShowM1Page(const std::string& page_id) {
 #if CONFIG_STUDY_M1_CORE
+void StudyController::ShowM1Page(const std::string& page_id) {
     m1_connection_attached_.store(true);
     if (!m1_key_enabled_.load()) {
         m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
         m1_key_enabled_.store(true);
     }
-#endif
     EnqueueText(Command::kM1ShowPage, page_id);
 }
 
 void StudyController::PlayM1Audio(const std::string& audio_id) {
-#if CONFIG_STUDY_M1_CORE
     m1_connection_attached_.store(true);
     if (!m1_key_enabled_.load()) {
         m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
         m1_key_enabled_.store(true);
     }
     m1_key_dictation_.store(true);
-#endif
     EnqueueText(Command::kM1PlayAudio, audio_id);
 }
+#endif
 
 void StudyController::ShowStatusFromServer(const std::string& text) {
 #if CONFIG_STUDY_M1_CORE
