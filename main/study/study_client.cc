@@ -51,6 +51,64 @@ std::string HttpHeader(esp_http_client_handle_t client, const char* name) {
     return {};
 }
 
+int PublicJsonRequest(const char* method, const std::string& url, const std::string& body,
+                      const std::vector<std::pair<const char*, std::string>>& headers,
+                      std::string& response_body, std::string& error) {
+    esp_http_client_config_t config = {};
+    config.url = url.c_str();
+    config.timeout_ms = kHttpTimeoutMs;
+    config.buffer_size = 4096;
+    config.buffer_size_tx = 1024;
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == nullptr) {
+        error = "http client init failed";
+        return -1;
+    }
+    esp_http_client_set_method(
+        client, std::strcmp(method, "POST") == 0 ? HTTP_METHOD_POST : HTTP_METHOD_GET);
+    for (const auto& header : headers) {
+        esp_http_client_set_header(client, header.first, header.second.c_str());
+    }
+    const bool has_body = std::strcmp(method, "POST") == 0;
+    int status = -1;
+    bool ok = false;
+    if (esp_http_client_open(client, has_body ? static_cast<int>(body.size()) : 0) != ESP_OK) {
+        error = "cannot connect to agent";
+    } else {
+        if (has_body && !body.empty()) {
+            const int written =
+                esp_http_client_write(client, body.data(), static_cast<int>(body.size()));
+            if (written != static_cast<int>(body.size())) {
+                error = "request body write failed";
+            }
+        }
+        if (error.empty()) {
+            esp_http_client_fetch_headers(client);
+            status = esp_http_client_get_status_code(client);
+            char chunk[512];
+            while (true) {
+                const int read = esp_http_client_read(client, chunk, sizeof(chunk));
+                if (read < 0) {
+                    error = "response read failed";
+                    break;
+                }
+                if (read == 0) {
+                    ok = true;
+                    break;
+                }
+                response_body.append(chunk, static_cast<size_t>(read));
+                if (response_body.size() > 8192) {
+                    error = "response too large";
+                    break;
+                }
+            }
+        }
+        esp_http_client_close(client);
+    }
+    esp_http_client_cleanup(client);
+    return ok ? status : -1;
+}
+
 }  // namespace
 
 std::string StudyItem::UrlFor(const std::string& mode) const {
@@ -513,6 +571,141 @@ std::string StudyClient::M1AudioUrl(const std::string& audio_id, const std::stri
     }
     return config.agent_origin + "/device/v1/audio/" + audio_id + "?rate=" + rate;
 }
+
+bool StudyClient::CreateM1PairingClaim(M1PairingClaim& out, std::string& error) {
+    error.clear();
+    out = {};
+    std::string origin;
+    if (!study_m1::LoadAgentOrigin(&origin, &error)) {
+        return false;
+    }
+    std::string body;
+    const int status = PublicJsonRequest(
+        "POST", origin + "/device/v1/pairing/claims",
+        R"({"name":"小安学习终端","kind":"eink"})",
+        {{"Accept", "application/json"}, {"Content-Type", "application/json"}}, body, error);
+    if (status != 201) {
+        if (error.empty()) {
+            error = "pairing create http " + std::to_string(status);
+        }
+        return false;
+    }
+    cJSON* root = cJSON_Parse(body.c_str());
+    if (root == nullptr) {
+        error = "pairing response is not valid json";
+        return false;
+    }
+    out.claim_id = JsonString(root, "claimId");
+    out.poll_secret = JsonString(root, "pollSecret");
+    out.expires_at = JsonString(root, "expiresAt");
+    cJSON_Delete(root);
+    if (out.claim_id.empty() || out.poll_secret.empty()) {
+        error = "pairing response missing credentials";
+        return false;
+    }
+    return true;
+}
+
+int StudyClient::FetchM1PairingPage(const M1PairingClaim& claim, uint8_t* frame,
+                                    std::string& error) {
+    error.clear();
+    if (frame == nullptr || claim.claim_id.empty() || claim.poll_secret.empty()) {
+        error = "invalid pairing page request";
+        return -1;
+    }
+    std::string origin;
+    if (!study_m1::LoadAgentOrigin(&origin, &error)) {
+        return -1;
+    }
+    const std::string url =
+        origin + "/device/v1/pairing/claims/" + claim.claim_id + "/page";
+    esp_http_client_config_t config = {};
+    config.url = url.c_str();
+    config.timeout_ms = kHttpTimeoutMs;
+    config.buffer_size = 4096;
+    config.buffer_size_tx = 1024;
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == nullptr) {
+        error = "http client init failed";
+        return -1;
+    }
+    esp_http_client_set_header(client, "Accept", "application/octet-stream");
+    esp_http_client_set_header(client, "Accept-Encoding", "identity");
+    esp_http_client_set_header(client, "X-Pairing-Claim-Secret", claim.poll_secret.c_str());
+    int result = -1;
+    if (esp_http_client_open(client, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(client);
+        const int status = esp_http_client_get_status_code(client);
+        if (status == 200) {
+            int total = 0;
+            while (total < kPageBytes) {
+                const int read = esp_http_client_read(
+                    client, reinterpret_cast<char*>(frame) + total, kPageBytes - total);
+                if (read <= 0) {
+                    break;
+                }
+                total += read;
+            }
+            if (total == kPageBytes) {
+                result = 1;
+            } else {
+                error = "short pairing page";
+            }
+        } else {
+            error = "pairing page http " + std::to_string(status);
+        }
+        esp_http_client_close(client);
+    } else {
+        error = "cannot connect to agent";
+    }
+    esp_http_client_cleanup(client);
+    return result;
+}
+
+int StudyClient::PollM1PairingClaim(const M1PairingClaim& claim, std::string& device_id,
+                                    std::string& device_token, std::string& error) {
+    error.clear();
+    device_id.clear();
+    device_token.clear();
+    std::string origin;
+    if (!study_m1::LoadAgentOrigin(&origin, &error)) {
+        return -1;
+    }
+    const std::string body_json = "{\"pollSecret\":\"" + claim.poll_secret + "\"}";
+    std::string body;
+    const int status = PublicJsonRequest(
+        "POST", origin + "/device/v1/pairing/claims/" + claim.claim_id + "/claim",
+        body_json,
+        {{"Accept", "application/json"}, {"Content-Type", "application/json"}}, body, error);
+    if (status == 202) {
+        return 0;
+    }
+    if (status != 201) {
+        if (error.empty()) {
+            error = "pairing poll http " + std::to_string(status);
+        }
+        return -3;
+    }
+    cJSON* root = cJSON_Parse(body.c_str());
+    if (root == nullptr) {
+        error = "pairing poll invalid json";
+        return -2;
+    }
+    device_token = JsonString(root, "token");
+    const cJSON* device = cJSON_GetObjectItem(root, "device");
+    if (cJSON_IsObject(device)) {
+        device_id = JsonString(device, "publicId");
+    }
+    cJSON_Delete(root);
+    if (!study_m1::IsOpaqueId(device_id) || device_token.empty() || device_token.size() > 1024 ||
+        !study_m1::IsSafeHeaderValue(device_token)) {
+        error = "pairing response invalid credentials";
+        device_id.clear();
+        device_token.clear();
+        return -2;
+    }
+    return 1;
+}
 #else
 int StudyClient::FetchM1Page(const std::string&, const std::string&, uint8_t*, std::string&,
                              std::string& error) {
@@ -521,4 +714,17 @@ int StudyClient::FetchM1Page(const std::string&, const std::string&, uint8_t*, s
 }
 
 std::string StudyClient::M1AudioUrl(const std::string&, const std::string&) const { return {}; }
+bool StudyClient::CreateM1PairingClaim(M1PairingClaim&, std::string& error) {
+    error = "M1 core is not enabled for this board";
+    return false;
+}
+int StudyClient::FetchM1PairingPage(const M1PairingClaim&, uint8_t*, std::string& error) {
+    error = "M1 core is not enabled for this board";
+    return -1;
+}
+int StudyClient::PollM1PairingClaim(const M1PairingClaim&, std::string&, std::string&,
+                                    std::string& error) {
+    error = "M1 core is not enabled for this board";
+    return -1;
+}
 #endif

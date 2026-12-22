@@ -2,6 +2,7 @@
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_system.h>
 
 #include <cJSON.h>
 
@@ -12,6 +13,10 @@
 
 #include "application.h"
 #include "mcp_server.h"
+#include "settings.h"
+#if CONFIG_STUDY_M1_CORE
+#include "m1_device_config.h"
+#endif
 
 #define TAG "Study"
 
@@ -100,6 +105,102 @@ void StudyController::Initialize(StudyPageSink* sink) {
              partial_refresh_ ? kPomodoroStepSecondsPartial : kPomodoroStepSecondsFull);
 #endif
 }
+
+void StudyController::EnsureM1Pairing() {
+#if CONFIG_STUDY_M1_CORE
+    study_m1::DeviceConfig config;
+    if (study_m1::LoadDeviceConfig(&config)) {
+        return;
+    }
+    if (m1_pairing_task_ != nullptr) {
+        return;
+    }
+    if (xTaskCreate(M1PairingTaskEntry, "m1_pair", 8192, this, 2, &m1_pairing_task_) !=
+        pdPASS) {
+        ESP_LOGE(TAG, "cannot start M1 pairing task");
+        m1_pairing_task_ = nullptr;
+    }
+#endif
+}
+
+#if CONFIG_STUDY_M1_CORE
+void StudyController::M1PairingTaskEntry(void* arg) {
+    auto* controller = static_cast<StudyController*>(arg);
+    const uint32_t frame_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    uint8_t* frame = static_cast<uint8_t*>(
+        heap_caps_malloc(StudyClient::kPageBytes, frame_caps));
+    if (frame == nullptr) {
+        frame = static_cast<uint8_t*>(
+            heap_caps_malloc(StudyClient::kPageBytes, MALLOC_CAP_8BIT));
+    }
+    if (frame == nullptr) {
+        ESP_LOGE(TAG, "no memory for pairing page");
+        controller->m1_pairing_task_ = nullptr;
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    while (true) {
+        study_m1::DeviceConfig config;
+        std::string error;
+        if (study_m1::LoadDeviceConfig(&config)) {
+            break;
+        }
+
+        M1PairingClaim claim;
+        if (!StudyClient::GetInstance().CreateM1PairingClaim(claim, error)) {
+            ESP_LOGW(TAG, "M1 pairing claim failed: %s", error.c_str());
+            if (controller->sink_ != nullptr) {
+                controller->sink_->ShowStatus("pairing retry");
+            }
+            vTaskDelay(pdMS_TO_TICKS(30 * 1000));
+            continue;
+        }
+
+        if (StudyClient::GetInstance().FetchM1PairingPage(claim, frame, error) != 1) {
+            ESP_LOGW(TAG, "M1 pairing page failed: %s", error.c_str());
+            vTaskDelay(pdMS_TO_TICKS(5 * 1000));
+            continue;
+        }
+        if (controller->sink_ != nullptr) {
+            controller->sink_->ShowPage(frame, false);
+            controller->sink_->ShowStatus("scan to bind");
+        }
+        ESP_LOGI(TAG, "M1 pairing QR shown; waiting for parent approval");
+
+        bool recreate = false;
+        for (int attempt = 0; attempt < 300 && !recreate; ++attempt) {
+            std::string device_id;
+            std::string device_token;
+            const int polled = StudyClient::GetInstance().PollM1PairingClaim(
+                claim, device_id, device_token, error);
+            if (polled == 0) {
+                vTaskDelay(pdMS_TO_TICKS(2 * 1000));
+                continue;
+            }
+            if (polled == 1) {
+                Settings settings("study_m1", true);
+                settings.SetString("device_id", device_id);
+                settings.SetString("device_token", device_token);
+                ESP_LOGI(TAG, "M1 pairing complete; credentials saved, restarting");
+                if (controller->sink_ != nullptr) {
+                    controller->sink_->ShowStatus("binding complete");
+                }
+                heap_caps_free(frame);
+                vTaskDelay(pdMS_TO_TICKS(500));
+                esp_restart();
+            }
+            ESP_LOGW(TAG, "M1 pairing poll failed: %s", error.c_str());
+            recreate = true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1500));
+    }
+
+    heap_caps_free(frame);
+    controller->m1_pairing_task_ = nullptr;
+    vTaskDelete(nullptr);
+}
+#endif
 
 void StudyController::RegisterMcpTools() {
     auto& server = McpServer::GetInstance();

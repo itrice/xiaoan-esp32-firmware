@@ -9,6 +9,9 @@
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_system.h>
+
+#include "settings.h"
 
 #define TAG "StudyEpaper75Simplex"
 
@@ -63,6 +66,18 @@ private:
             }
             app.ToggleChatState();
         });
+#if CONFIG_STUDY_M1_CORE
+        boot_button_.OnLongPress([this]() {
+            // Keep the Agent origin and Wi-Fi provisioning. Clearing only the
+            // device identity makes a revoked terminal return to QR pairing.
+            Settings settings("study_m1", true);
+            settings.EraseKey("device_id");
+            settings.EraseKey("device_token");
+            display_.ShowStatus("pairing reset");
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();
+        });
+#endif
     }
 
 public:
@@ -99,7 +114,9 @@ public:
             return;
         }
         startup_home_pending_ = false;
-#if !CONFIG_STUDY_M1_CORE
+#if CONFIG_STUDY_M1_CORE
+        StudyController::GetInstance().EnsureM1Pairing();
+#else
         StudyController::GetInstance().ShowHome();
 #endif
     }

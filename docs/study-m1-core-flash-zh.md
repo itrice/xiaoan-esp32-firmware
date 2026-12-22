@@ -31,10 +31,25 @@ python scripts/build.py study-ai/study-s3-epaper75-simplex \
 
 ## 获取设备凭据
 
-1. 用家长账号在现有配对流程中为设备生成 `publicId` 和一次性高熵
-   `device_token`。
-2. 记录后端设备页面显示的 `publicId`。它与 OTA、WebSocket、页面和音频请求
-   中的 `Device-Id` 必须一致。
+### 推荐：终端扫码动态绑定
+
+新固件先只给设备写入 `agent_origin` 和 Wi-Fi。上电联网后，终端自动向 Agent
+领取短时绑定申请并显示二维码；家长登录 Web 后扫描二维码，在
+`/pair?claim=...` 确认孩子。终端轮询到批准结果后，一次领取
+`device_id(publicId)` 与 `device_token`，写入 NVS namespace `study_m1` 并自动重启。
+
+- 二维码只含 claim 编号，不含长期设备令牌或轮询密钥；
+- 默认 10 分钟有效，只能领取一次，过期后终端自动生成新二维码；
+- `PUBLIC_WEB_URL` 决定二维码指向的 Web 地址，本地默认
+  `http://192.168.1.66`，可由后端 ConfigMap 覆盖；
+-  revocation 后，长按 BOOT 键会保留 Wi-Fi 和 `agent_origin`，只清除
+  `device_id`/`device_token` 并重启进入扫码绑定。
+
+### 手工写入 NVS（调试/离线兜底）
+
+1. 用家长账号在 `家长中心 → 设备管理` 生成一次性配对码，或先在受控环境完成扫码。
+2. `device_id` 必须是后端设备 `publicId`。它与 OTA、WebSocket、页面和音频请求
+   中的 `Device-Id` 一致。
 3. 令牌只保存在本机临时文件、运行设备的 NVS 或受控 Secret 中；不得写入源码、
    提交记录、命令历史、串口日志或截图。
 
@@ -130,24 +145,27 @@ WebSocket，不会在 OTA 失败后回退到 MQTT。
 
 ## 真机验证顺序
 
-1. 上电后确认 `logs` 出现 OTA 成功和 WebSocket 连接；错误或撤销的令牌必须被
-   拒绝。串口日志不得出现 `device_token`。
-2. 唤醒“你好小安”，说“开始英语听写”或“开始语文听写”。
-3. Agent 调用受控 MCP：
+1. 清空 `device_id`/`device_token` 后上电，确认屏幕出现二维码；家长扫码并
+   确认孩子后，终端领取凭据、保存 NVS 并重启，日志不得出现 `device_token`。
+2. 上电后确认 `logs` 出现 OTA 成功和 WebSocket 连接；错误或撤销的令牌必须被
+   拒绝。家长中心设备页应在 90 秒内显示“在线”。
+3. 唤醒“你好小安”，说“开始英语听写”或“开始语文听写”。
+4. Agent 调用受控 MCP：
    - `self.study.status_text`；
    - `self.study.show_page(page_id)`，页面必须为 48,000 字节、无压缩、
      `application/octet-stream`、有效 ETag；
    - `self.study.play_dictation_audio(audio_id, "normal")`，请求必须携带
      `Authorization` 与 `Device-Id`。
-4. 听写进行中按一次 BOOT 键：终端发出
+5. 听写进行中按一次 BOOT 键：终端发出
    `device.event(name="request_audio_replay")`，页面音频重播。暂停状态下按键发出
    `resume_session`。活跃数学任务没有单键动作，按键被安全忽略，不会误开通用聊天。
-5. 断网或弱网重连：已收到过 ACK 的后端会话会先自动发送 `resume_session`，随后
+6. 断网或弱网重连：已收到过 ACK 的后端会话会先自动发送 `resume_session`，随后
    重发未 ACK 的原始事件；同一事件在 ACK 前保持相同 `event_id` 和 `seq`。
-6. 同一页面再次请求返回 304，不清除本地 ETag，也不重复刷屏；409/410 或鉴权失败
+7. 同一页面再次请求返回 304，不清除本地 ETag，也不重复刷屏；409/410 或鉴权失败
    时旧页面被清空，绝不把上一题或答案留在屏幕上。
-7. 在家庭端撤销设备或改绑孩子后，页面、音频、OTA 与 WSS 都必须无法继续访问。
-8. 用音频、页面和按键连续运行至少 15 分钟，检查无看门狗、堆耗尽、重复入账或
+8. 在家庭端撤销设备或改绑孩子后，页面、音频、OTA 与 WSS 都必须无法继续访问；
+   长按 BOOT 后终端应能重新进入扫码绑定。
+9. 用音频、页面和按键连续运行至少 15 分钟，检查无看门狗、堆耗尽、重复入账或
    屏幕残页。
 
 当前 dev 链路使用明文 HTTP/WS，仅限受控局域网验证。生产环境必须切换为

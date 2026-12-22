@@ -76,6 +76,9 @@ public:
     void PlayM1Audio(const std::string& audio_id);
     void OnM1ChannelOpened();
     void OnM1ProtocolJson(const cJSON* root);
+    // Starts the device-initiated QR pairing flow when no device token is
+    // provisioned. Safe to call after each network connection.
+    void EnsureM1Pairing();
 
     // Human readable state for the MCP tools; never blocks on the network.
     std::string DescribeStatus();
@@ -118,6 +121,9 @@ private:
     static void WorkerEntry(void* arg);
     static void PomodoroTickEntry(void* arg);
     static void RetryTimerEntry(void* arg);
+#if CONFIG_STUDY_M1_CORE
+    static void M1PairingTaskEntry(void* arg);
+#endif
 
     void WorkerLoop();
     void Handle(Command command, int value);
@@ -172,6 +178,7 @@ private:
     std::atomic<M1KeyPhase> m1_key_phase_{M1KeyPhase::kIdle};
     std::atomic<bool> m1_connection_attached_{false};
     std::string m1_backend_session_id_;
+    TaskHandle_t m1_pairing_task_ = nullptr;
 #endif
 
     // True while the server owns a study session. Written from the MCP task,

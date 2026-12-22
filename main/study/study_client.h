@@ -39,6 +39,12 @@ struct DictationItem {
     std::string list_type; // 会写 / 词语 / 单词
 };
 
+struct M1PairingClaim {
+    std::string claim_id;
+    std::string poll_secret;
+    std::string expires_at;
+};
+
 /**
  * HTTP access to the study backend.
  *
@@ -87,6 +93,14 @@ public:
     int FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
                     std::string& response_etag, std::string& error);
     std::string M1AudioUrl(const std::string& audio_id, const std::string& rate) const;
+
+    // Device-initiated, parent-approved pairing through the public Agent proxy.
+    bool CreateM1PairingClaim(M1PairingClaim& out, std::string& error);
+    int FetchM1PairingPage(const M1PairingClaim& claim, uint8_t* frame, std::string& error);
+    // Returns 0 while waiting for a parent, 1 after credentials are issued,
+    // and a negative value for transport/server errors.
+    int PollM1PairingClaim(const M1PairingClaim& claim, std::string& device_id,
+                           std::string& device_token, std::string& error);
 
     static constexpr int kPageWidth = 800;
     static constexpr int kPageHeight = 480;
