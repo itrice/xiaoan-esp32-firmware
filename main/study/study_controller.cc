@@ -454,7 +454,15 @@ void StudyController::RepeatDictation() { Enqueue(Command::kDictationRepeat); }
 
 void StudyController::StopDictation() { Enqueue(Command::kDictationStop); }
 
-void StudyController::ShowHome() { EnqueueText(Command::kStudyShowPage, kHomePageUrl); }
+void StudyController::ShowHome() {
+#if CONFIG_STUDY_M1_CORE
+    // M1 still obtains the legacy server-rendered dashboard, but through the
+    // Agent's device-authenticated /device/v1/home proxy.
+    Enqueue(Command::kM1ShowHome);
+#else
+    EnqueueText(Command::kStudyShowPage, kHomePageUrl);
+#endif
+}
 
 void StudyController::ShowPageFromServer(const std::string& url) {
     EnqueueText(Command::kStudyShowPage, url);
@@ -1023,6 +1031,27 @@ void StudyController::Handle(CommandMessage& message) {
         }
 
 #if CONFIG_STUDY_M1_CORE
+        case Command::kM1ShowHome: {
+            std::string response_etag;
+            std::string error;
+            const int result = StudyClient::GetInstance().FetchM1Home(
+                m1_home_etag_, frame_, response_etag, error);
+            if (result == 1) {
+                if (sink_ != nullptr) {
+                    sink_->ShowPage(frame_, false);
+                }
+                m1_home_etag_ = response_etag;
+                m1_page_id_.clear();
+                m1_page_etag_.clear();
+                ESP_LOGI(TAG, "M1 home dashboard shown");
+            } else if (result == 0) {
+                ESP_LOGI(TAG, "M1 home dashboard unchanged");
+            } else {
+                ESP_LOGW(TAG, "M1 home dashboard unavailable: %s", error.c_str());
+            }
+            break;
+        }
+
         case Command::kM1ShowPage: {
             const std::string page_id(message.text);
             const bool same_page = page_id == m1_page_id_;

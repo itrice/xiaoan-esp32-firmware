@@ -101,6 +101,7 @@ private:
         kStudyStatusText,
 #if CONFIG_STUDY_M1_CORE
         kM1ShowPage,
+        kM1ShowHome,
         kM1PlayAudio,
         kM1StatusText,
 #endif
@@ -171,6 +172,7 @@ private:
     std::string server_page_etag_;
     std::string m1_page_id_;
     std::string m1_page_etag_;
+    std::string m1_home_etag_;
 #if CONFIG_STUDY_M1_CORE
     study_m1::DeviceEventQueue m1_events_;
     std::atomic<bool> m1_key_enabled_{false};

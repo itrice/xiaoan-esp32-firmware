@@ -466,21 +466,32 @@ std::string StudyClient::DictationAudioUrl(const std::string& subject, int item_
 #if CONFIG_STUDY_M1_CORE
 int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
                              std::string& response_etag, std::string& error) {
+    if (!study_m1::IsOpaqueId(page_id)) {
+        error = "invalid page id";
+        return -4;
+    }
+    return FetchM1Frame("/device/v1/pages/" + page_id, etag, frame, response_etag, error);
+}
+
+int StudyClient::FetchM1Home(const std::string& etag, uint8_t* frame,
+                             std::string& response_etag, std::string& error) {
+    return FetchM1Frame("/device/v1/home", etag, frame, response_etag, error);
+}
+
+int StudyClient::FetchM1Frame(const std::string& resource_path, const std::string& etag,
+                              uint8_t* frame, std::string& response_etag,
+                              std::string& error) {
     error.clear();
     response_etag.clear();
     if (frame == nullptr) {
         error = "null page buffer";
         return -1;
     }
-    if (!study_m1::IsOpaqueId(page_id)) {
-        error = "invalid page id";
-        return -4;
-    }
     study_m1::DeviceConfig config_values;
     if (!study_m1::LoadDeviceConfig(&config_values, &error)) {
         return -4;
     }
-    const std::string url = config_values.agent_origin + "/device/v1/pages/" + page_id;
+    const std::string url = config_values.agent_origin + resource_path;
     esp_http_client_config_t config = {};
     config.url = url.c_str();
     config.timeout_ms = kHttpTimeoutMs;

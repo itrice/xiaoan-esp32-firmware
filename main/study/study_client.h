@@ -92,6 +92,9 @@ public:
     // Only result 1 permits a new page to reach the panel.
     int FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
                     std::string& response_etag, std::string& error);
+    // Server-rendered home dashboard, proxied by Agent with device auth.
+    int FetchM1Home(const std::string& etag, uint8_t* frame, std::string& response_etag,
+                    std::string& error);
     std::string M1AudioUrl(const std::string& audio_id, const std::string& rate) const;
 
     // Device-initiated, parent-approved pairing through the public Agent proxy.
@@ -111,6 +114,8 @@ private:
 
     std::string Resolve(const std::string& path) const;
     std::string LoadBaseUrl() const;
+    int FetchM1Frame(const std::string& resource_path, const std::string& etag, uint8_t* frame,
+                     std::string& response_etag, std::string& error);
 
     mutable std::string base_url_;
 };
