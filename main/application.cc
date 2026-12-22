@@ -282,6 +282,11 @@ void Application::Run() {
                 if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty() &&
                     protocol_ != nullptr) {
                     const ListeningMode mode = GetDefaultListeningMode();
+                    // Play the existing short ready tone after microphone
+                    // processing starts. It cues the user to speak and covers
+                    // the 120 ms input-path warm-up without clipping the first
+                    // command after the welcome greeting.
+                    play_popup_on_listening_ = true;
                     if (protocol_->IsAudioChannelOpened()) {
                         ESP_LOGI(TAG, "Startup greeting finished; entering listening mode=%s",
                                  mode == kListeningModeAutoStop ? "auto" : "realtime");
@@ -1506,6 +1511,10 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
         const ListeningMode mode = GetDefaultListeningMode();
         ESP_LOGI(TAG, "Dictation playback finished; resume listening mode=%s",
                  mode == kListeningModeAutoStop ? "auto" : "realtime");
+        // Re-arm the same ready cue as a wake-word turn. Without it, users
+        // often start "下一个" during the 120 ms microphone warm-up and the
+        // beginning of the short command is lost.
+        play_popup_on_listening_ = true;
         SetListeningMode(mode);
     }
 #endif
