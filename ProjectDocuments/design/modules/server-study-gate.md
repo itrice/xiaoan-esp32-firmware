@@ -1,9 +1,8 @@
-# 模块设计：服务端学习模式闸门
+# 模块设计：服务端学习模式闸门（历史归档）
 
-> 对应代码：`deploy/local/xiaozhi-server/study_mode.py`、
-> `receiveAudioHandle.py`、`http_server.py` 与 `pomodoro_music/`；k3s 等价闸门
-> 文件在 `deploy/k3s/xiaozhi-server/patches/`。
-> 两份逻辑相同，差异只在环境变量默认值（见 §7）。
+> **已废弃**：旧 `xiaozhi-server` 已下线，本机 Docker 与 K3s 部署目录已删除，
+> 不得按本文再部署。当前 M1 的路由、确定性学习意图判断、页面/音频代理和幂等事件
+> 由 `xiaoan-agent` 实现。本文仅保留旧架构的行为记录。
 
 ## 1. 要解决的问题
 

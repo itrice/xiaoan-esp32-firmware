@@ -1,8 +1,8 @@
 # 学习模式设计
 
-> 状态：**已被服务端闸门取代**。设备端方案只保留了页面/状态条执行能力，
-> 判断逻辑全部在 `deploy/local/xiaozhi-server/study_mode.py`（见
-> `ProjectDocuments/design/modules/server-study-gate.md`）。
+> 状态：**历史设计，仅作迁移参考**。旧 `xiaozhi-server` 及其
+> `study_mode.py` 已下线且不再部署；当前由 `xiaoan-agent` 的 M1 网关
+> 负责确定性的学习意图判断，设备只负责录音、显示与受控工具执行。
 > 本文保留为第一版方案记录，其中"设备端匹配白名单""设备端禁用唤醒词"未实施。
 > 与现状的差异（以 `study_mode.py` 为准）：
 >

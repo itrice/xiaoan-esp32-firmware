@@ -1,9 +1,8 @@
-# 模块设计：学习内容与学习后端契约
+# 模块设计：学习内容与学习后端契约（历史方案）
 
-> 对应代码：`main/study/study_client.*`、
-> `deploy/local/xiaozhi-server/study_mode.py` 的拉取函数、
-> `deploy/k3s/xiaozhi-server/plugins/get_homework.py`。
-> 实测基线：2026-12-07 至 2026-12-12，学习后端 `http://192.168.1.66:3000`。
+> **架构更新**：旧 `xiaozhi-server` 已下线。M1 设备只连接 `xiaoan-agent`，
+> 页面与音频使用不透明 ID 由 Agent 代理；本文下面的设备直连后端与端口说明仅用于
+> 记录旧版实现。
 
 ## 1. 角色
 

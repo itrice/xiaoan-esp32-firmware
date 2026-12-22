@@ -1,6 +1,11 @@
-# 学生学习助手 · 总体设计
+# 学生学习助手 · 总体设计（历史归档）
 
-> 范围：ESP32 学习终端（本仓库固件）+ 自建 xiaozhi-server + 学习后端。
+> **架构已更新**：旧 `xiaozhi-server` 已下线，本机/K3s 部署和补丁已删除。
+> 当前 M1 架构是 ESP32 → `xiaoan-agent` → `xiaoan-backend`；以
+> `docs/esp32-services_zh.md`、`xiaoan` 的产品开发指导及 M1 架构文档为准。
+> 本文保留为旧版直连学习后端方案的历史记录，不得据此恢复旧服务。
+>
+> 历史范围：ESP32 学习终端（本仓库固件）+ 旧 xiaozhi-server + 学习后端。
 > 本文只给概要与关键决策；实现细节见 `design/modules/` 下各模块文档。
 > 最后核对：2026-12-17，对照静音待命/“你好小布”唤醒实现、番茄钟背景音乐、
 > 固件 `0.1.0.202612172148`、本地服务端日志与 COM7 烧录记录。
@@ -113,8 +118,7 @@ notifying / upgrading 等**语音链路状态**。**「学习模式」不是设�
 | 语音服务端（本机开发） | OTA `http://192.168.1.111:8003/xiaozhi/ota/`，WS `ws://192.168.1.111:8000/xiaozhi/v1/` |
 | 语音服务端（k3s 生产） | OTA `http://192.168.1.66:8003/xiaozhi/ota/`，WS `ws://192.168.1.66:8000/xiaozhi/v1/` |
 
-地址随部署变化，以 `deploy/local/README.md`、`deploy/k3s/xiaozhi-server/README.md`
-和 `docs/esp32-services_zh.md` 为准。
+当前地址与健康检查以 `docs/esp32-services_zh.md` 为准。
 
 ## 7. 板级变体
 

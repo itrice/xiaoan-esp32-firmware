@@ -197,8 +197,8 @@ void StudyController::RegisterMcpTools() {
                        return StudyController::GetInstance().DescribeStatus();
                    });
 
-    // Server-driven study mode: xiaozhi-server decides what to show (dictation
-    // progress, math pages) and calls these; the device just executes.
+    // Legacy server-driven mode retained for non-M1 boards; the deployed
+    // gateway is xiaoan-agent and the old xiaozhi-server is retired.
     server.AddTool(
         "self.study.show_page",
         "Fetch a study page URL and show it on the e-paper panel. Used by the "
@@ -313,9 +313,7 @@ void StudyController::RegisterMcpTools() {
                        return status;
                    });
 
-    // Dictation is driven by the server (see deploy/k3s/xiaozhi-server/patches/
-    // study_mode.py). The device has no dictation tools: letting the model start a
-    // local session played the wrong audio and bypassed the study-mode gate.
+    // Dictation progression belongs to the active gateway/session layer.
 }
 
 void StudyController::RequestQueueReload() { Enqueue(Command::kReloadQueue); }

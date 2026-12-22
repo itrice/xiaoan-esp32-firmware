@@ -231,8 +231,8 @@ WebSocket）。
 | 层 | 手段 |
 |---|---|
 | 构建链 | `python3 -m unittest discover -s scripts/tests -v` |
-| 服务端闸门 | `deploy/local/xiaozhi-server/tools/study_gate_sim.py`（假 conn + 真后端） |
-| 协议链路 | `deploy/local/xiaozhi-server/tools/fake_device_test.py`（假设备 WS） |
+| Agent 网关 | `xiaoan-agent` 的 M1 网关、WebSocket 与假后端测试 |
+| 协议链路 | `xiaoan-agent` 的假设备/协议回归测试 |
 | 真机 | 串口日志、`scripts/serial_capture.ps1`、共享盘日志 |
 
 静音待命链路已通过服务端闸门/实时假设备测试与 COM7 启动验证；真机仍需完成

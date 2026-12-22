@@ -54,9 +54,9 @@ public:
     void RepeatDictation();
     void StopDictation();
 
-    // Server-driven study mode (xiaozhi-server study_mode.py). The server owns
-    // the session; the device only fetches pages, shows status and reports key
-    // presses. All of these are safe to call from the MCP/websocket task.
+    // Legacy non-M1 server-driven flow. Production deployment uses
+    // xiaoan-agent's deterministic M1 gateway; the device remains a thin
+    // page/status sink. All methods are safe from the MCP/websocket task.
     void ShowHome();
     void ShowPageFromServer(const std::string& url);
     void ShowStatusFromServer(const std::string& text);

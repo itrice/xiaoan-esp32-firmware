@@ -1,7 +1,7 @@
-# 模块设计：作业查询工具 `get_homework`
+# 模块设计：作业查询工具 `get_homework`（历史归档）
 
-> 对应代码：`deploy/k3s/xiaozhi-server/plugins/get_homework.py`（本地 Docker 通过
-> subPath 挂同一份文件）。对应需求：问题反馈 2026/12/11 条。
+> **已废弃**：旧 `xiaozhi-server` 插件及部署已删除。当前学习摘要和语音入口由
+> `xiaoan-agent` 网关实现。本文仅保留旧行为说明，不作为部署依据。
 
 ## 1. 用途
 

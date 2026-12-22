@@ -2073,7 +2073,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         metavar="URL",
         help=(
             "Override CONFIG_OTA_URL so the firmware talks to your own server, "
-            "for example http://192.168.1.66:8003/xiaozhi/ota/"
+            "for example http://192.168.1.66:18100/xiaozhi/ota/"
         ),
     )
     parser.add_argument(

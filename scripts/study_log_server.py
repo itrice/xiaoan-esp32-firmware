@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Serve the study logs read-only over HTTP so any phone or PC on the LAN can
-watch the device and the xiaozhi-server while the child is using them.
+watch the device and control-plane logs while the child is using them.
 
 Read-only on purpose: this is a debugging aid on a home network, so there is no
 upload, no delete and no arbitrary path access. Everything it serves comes from
@@ -14,8 +14,7 @@ Pages:
     /view?name=...    last N lines, auto-refreshed
     /raw?name=...     download the file
 
-The server log is the xiaozhi-server one; erasing/rotating files is left to the
-server (loguru rotates at 10 MB and keeps 30 days).
+Log rotation remains owned by whichever producer writes into the shared folder.
 """
 
 import argparse
