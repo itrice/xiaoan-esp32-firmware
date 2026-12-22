@@ -13,7 +13,7 @@ param(
     [string]$Language = 'zh-CN',
     [string]$WakeWord = 'wn9_nihaoxiaoan_tts2',
     [string]$CustomWakeWord = 'ni hao xiao bu',
-    [string]$CustomWakeWordDisplay = '你好小布',
+    [string]$CustomWakeWordDisplay = '你好小安',
     [string[]]$Only = @()
 )
 

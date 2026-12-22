@@ -16,16 +16,16 @@
 
 | 外设 | 外设引脚 | ESP32-S3 | 说明 |
 |---|---|---|---|
-| INMP441 | WS | GPIO47 | 独立 I2S 总线（simplex） |
-| INMP441 | SCK | GPIO21 | |
-| INMP441 | SD | GPIO1 | 麦克风数据输入（GPIO19/20 被 USB Serial/JTAG 占用） |
+| INMP441 | SCK | GPIO21 | 独立 I2S 总线 |
+| INMP441 | WS | GPIO47 | |
+| INMP441 | SD | GPIO1 | 麦克风数据输入 |
 | INMP441 | L/R | GND | 选择左声道 |
 | MAX98357A | BCLK | GPIO15 | 独立 I2S 总线 |
 | MAX98357A | LRC | GPIO16 | |
 | MAX98357A | DIN | GPIO7 | 功放数据输出 |
 | MAX98357A | SD | 悬空 | 留空即常开 |
 
-功放仍用原 TFT 版引脚；麦克风已移到 GPIO47/21/1。`NoAudioCodecSimplex` 两路 I2S。
+麦克风与功放使用两路独立 I2S。
 
 ## 墨水屏：8 pin（3V3 / GND / SDI / SCK / CS / D/C / RES / BUSY）
 
@@ -56,8 +56,8 @@ USB Serial/JTAG，GPIO43/44 是串口）。
 
 只有 BOOT 一个键。翻页、答案切换、番茄钟都走语音（MCP 工具）。
 
-语音说「小布，安静」时，服务端通过 `self.device.enter_sleep` 让设备关闭当前
-对话通道并静音；固件保持本地唤醒检测，只有再次说「你好小布」才恢复对话。
+语音说「小安，安静」时，服务端通过 `self.device.enter_sleep` 让设备关闭当前
+对话通道并静音；固件保持本地唤醒检测，只有再次说「你好小安」才恢复对话。
 安静待命期间 BOOT 不会绕过唤醒词打开会话。
 
 ## 屏幕内容
