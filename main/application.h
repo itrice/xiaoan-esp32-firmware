@@ -40,6 +40,7 @@
 #define MAIN_EVENT_PLAYBACK_DRAINED     (1 << 13)
 #define MAIN_EVENT_STARTUP_HINT_TIMEOUT (1 << 14)
 #define MAIN_EVENT_PROTOCOL_PENDING (1 << 15)
+#define MAIN_EVENT_LISTEN_TIMEOUT (1 << 16)
 
 enum AecMode {
     kAecOff,
@@ -178,8 +179,10 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     std::atomic<bool> sleep_mode_{false};
+    std::atomic<bool> server_tts_stream_open_{false};
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
+    esp_timer_handle_t listen_timeout_timer_ = nullptr;
 
 
     // Event handlers

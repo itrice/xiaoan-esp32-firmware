@@ -19,11 +19,9 @@
  * This is the same panel and the same study session as
  * study-ai/study-s3-epaper75, with two differences:
  *
- *   - Audio stays on the two-bus simplex wiring the 1.8" TFT build already
- *     uses (microphone now moved to GPIO47/21/1, amplifier GPIO7/15/16).
- *   - Because GPIO7 is the amplifier's data line on this wiring, the panel's
- *     BUSY line moves to GPIO14. That is the one pin that differs from
- *     study-s3-epaper75; everything else is the same.
+ *   - Audio uses two independent I2S buses: microphone SCK=21, WS=47, DIN=1;
+ *     amplifier BCLK=15, LRC=16, DIN=7.
+ *   - The panel's BUSY line is on GPIO14 for this board identity.
  *
  * It is a separate board identity on purpose: OTA and the backend report
  * `board.type`, and reusing `study-epaper-75` would let a firmware built for
@@ -82,10 +80,15 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-        static NoAudioCodecSimplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
-                                               AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK,
-                                               AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_I2S_MIC_GPIO_SCK,
-                                               AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+        static NoAudioCodecSimplex audio_codec(
+            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK,
+            AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_I2S_SPK_SLOT_MASK,
+            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS,
+            AUDIO_I2S_MIC_GPIO_DIN, I2S_STD_SLOT_LEFT);
+        if (audio_codec.input_gain() <= 0.0f) {
+            audio_codec.SetInputGain(AUDIO_MIC_GAIN);
+        }
         return &audio_codec;
     }
 

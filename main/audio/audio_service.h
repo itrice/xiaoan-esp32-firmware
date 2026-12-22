@@ -48,6 +48,16 @@
 #define AUDIO_POWER_TIMEOUT_MS 15000
 #define AUDIO_POWER_CHECK_INTERVAL_MS 1000
 
+// A breadboard INMP441 can latch to full-scale after a clock transition. Require
+// a sustained clipped stream, recover only while playback is drained, and keep
+// retries sparse so bouncing RX does not prevent the microphone from settling.
+#define AUDIO_STUCK_INPUT_MEAN_MAGNITUDE 9000
+#define AUDIO_STUCK_INPUT_CLIP_MAGNITUDE 30000
+#define AUDIO_STUCK_INPUT_CHUNK_LIMIT 150
+#define AUDIO_INPUT_RECOVERY_COOLDOWN_US (30LL * 1000 * 1000)
+#define AUDIO_INPUT_RECOVERY_MAX_ATTEMPTS 3
+#define AUDIO_INPUT_RECOVERY_SETTLE_MS 300
+
 #define AS_EVENT_AUDIO_TESTING_RUNNING (1 << 0)
 #define AS_EVENT_WAKE_WORD_RUNNING (1 << 1)
 #define AS_EVENT_AUDIO_PROCESSOR_RUNNING (1 << 2)
@@ -215,6 +225,10 @@ private:
 
     esp_timer_handle_t audio_power_timer_ = nullptr;
     std::chrono::steady_clock::time_point last_input_time_;
+    int stuck_input_count_ = 0;
+    int input_recovery_attempts_ = 0;
+    int64_t last_input_recovery_us_ = 0;
+    bool input_recovery_exhausted_logged_ = false;
     std::chrono::steady_clock::time_point last_output_time_;
 
     void AudioInputTask();

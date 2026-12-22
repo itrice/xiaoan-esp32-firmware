@@ -6,20 +6,12 @@
 // ---------------------------------------------------------------------------
 // Audio: INMP441 microphone + MAX98357A amplifier on two independent I2S buses.
 //
-// The microphone has been moved to the other side of the ESP32-S3 header. The
-// amplifier keeps the original simplex pins.
-//
-//   INMP441  : WS=47 SCK=21 SD=1   (L/R tied to GND for the left channel)
+//   INMP441  : SCK=21 WS=47 SD=1   (L/R tied to GND for the left channel)
 //   MAX98357A: BCLK=15 LRC=16 DIN=7 (SD left unconnected = amplifier on)
-//              BCLK/LRC/DIN are the ESP32's output side, so the mic and the
-//              amplifier can share one bus; this board keeps the two-bus
-//              simplex split because that is how the breadboard is wired.
-//
-// GPIO19/20 are the native USB D-/D+ pins and are reserved by the enabled
-// USB Serial/JTAG console, so microphone DIN uses GPIO1 instead of GPIO20.
 // ---------------------------------------------------------------------------
 #define AUDIO_INPUT_SAMPLE_RATE 16000
 #define AUDIO_OUTPUT_SAMPLE_RATE 24000
+#define AUDIO_MIC_GAIN 1.0f
 
 #define AUDIO_I2S_MIC_GPIO_WS GPIO_NUM_47
 #define AUDIO_I2S_MIC_GPIO_SCK GPIO_NUM_21
@@ -28,6 +20,7 @@
 #define AUDIO_I2S_SPK_GPIO_DOUT GPIO_NUM_7
 #define AUDIO_I2S_SPK_GPIO_BCLK GPIO_NUM_15
 #define AUDIO_I2S_SPK_GPIO_LRCK GPIO_NUM_16
+#define AUDIO_I2S_SPK_SLOT_MASK I2S_STD_SLOT_BOTH
 
 // ---------------------------------------------------------------------------
 // Display: 7.5 inch 800x480 monochrome e-paper, UC8179, 8-wire FPC breakout

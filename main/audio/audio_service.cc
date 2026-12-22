@@ -228,6 +228,74 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     last_input_time_ = std::chrono::steady_clock::now();
     debug_statistics_.input_count++;
 
+    if (!data.empty()) {
+        uint64_t magnitude_sum = 0;
+        uint32_t clipped_samples = 0;
+        for (int16_t sample : data) {
+            const uint32_t magnitude = sample < 0 ? static_cast<uint32_t>(-sample)
+                                                  : static_cast<uint32_t>(sample);
+            magnitude_sum += magnitude;
+            if (magnitude >= AUDIO_STUCK_INPUT_CLIP_MAGNITUDE) {
+                ++clipped_samples;
+            }
+        }
+        const uint32_t mean_magnitude =
+            static_cast<uint32_t>(magnitude_sum / data.size());
+        const bool sustained_clipping =
+            clipped_samples * 4 >= data.size() &&
+            mean_magnitude > AUDIO_STUCK_INPUT_MEAN_MAGNITUDE;
+        if (sustained_clipping) {
+            ++stuck_input_count_;
+        } else {
+            stuck_input_count_ = 0;
+        }
+
+        if (stuck_input_count_ >= AUDIO_STUCK_INPUT_CHUNK_LIMIT) {
+            const int64_t now_us = esp_timer_get_time();
+            bool playback_drained = false;
+            {
+                std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+                playback_drained = IsPlaybackDrainedLocked();
+            }
+
+            if (!playback_drained) {
+                return true;
+            }
+            if (input_recovery_attempts_ >= AUDIO_INPUT_RECOVERY_MAX_ATTEMPTS) {
+                if (!input_recovery_exhausted_logged_) {
+                    input_recovery_exhausted_logged_ = true;
+                    ESP_LOGE(TAG,
+                             "microphone stayed clipped after %d RX recoveries; check "
+                             "INMP441 power, L/R, SCK, WS and SD wiring",
+                             input_recovery_attempts_);
+                }
+                return true;
+            }
+            if (last_input_recovery_us_ != 0 &&
+                now_us - last_input_recovery_us_ < AUDIO_INPUT_RECOVERY_COOLDOWN_US) {
+                return true;
+            }
+
+            ESP_LOGW(TAG,
+                     "microphone clipped continuously (mean %u, clipped %u/%u); "
+                     "recovering RX (attempt %d/%d)",
+                     static_cast<unsigned>(mean_magnitude),
+                     static_cast<unsigned>(clipped_samples),
+                     static_cast<unsigned>(data.size()), input_recovery_attempts_ + 1,
+                     AUDIO_INPUT_RECOVERY_MAX_ATTEMPTS);
+            codec_->EnableInput(false);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            codec_->EnableInput(true);
+            // Hold a continuous clock before sampling again. The old recovery
+            // bounced RX every few seconds, leaving the microphone permanently
+            // clipped instead of allowing it to settle.
+            vTaskDelay(pdMS_TO_TICKS(AUDIO_INPUT_RECOVERY_SETTLE_MS));
+            input_recovery_attempts_++;
+            last_input_recovery_us_ = esp_timer_get_time();
+            stuck_input_count_ = 0;
+        }
+    }
+
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据
     if (audio_debugger_ == nullptr) {
@@ -456,8 +524,10 @@ void AudioService::OpusCodecTask() {
                         static_cast<int32_t>(sample) * task.gain_percent / 100);
                 }
             }
-            if (decoded && generation == playback_generation_ &&
-                task.playback_id != suppressed_playback_id_ && !service_stopped_.load()) {
+            const bool playback_suppressed =
+                suppressed_playback_id_ != 0 && task.playback_id == suppressed_playback_id_;
+            if (decoded && generation == playback_generation_ && !playback_suppressed &&
+                !service_stopped_.load()) {
                 audio_playback_queue_.push_back(std::move(task));
             }
             decode_in_flight_ = false;

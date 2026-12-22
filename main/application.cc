@@ -51,10 +51,27 @@ Application::Application()
                                                 .name = "clock_timer",
                                                 .skip_unhandled_events = true};
     esp_timer_create(&clock_timer_args, &clock_timer_handle_);
+
+    esp_timer_create_args_t listen_timer_args = {
+        .callback =
+            [](void* arg) {
+                auto* app = static_cast<Application*>(arg);
+                xEventGroupSetBits(app->event_group_, MAIN_EVENT_LISTEN_TIMEOUT);
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "listen_timeout",
+        .skip_unhandled_events = true,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&listen_timer_args, &listen_timeout_timer_));
 }
 
 Application::~Application() {
     notify_player_.Stop();
+    if (listen_timeout_timer_ != nullptr) {
+        esp_timer_stop(listen_timeout_timer_);
+        esp_timer_delete(listen_timeout_timer_);
+    }
     if (clock_timer_handle_ != nullptr) {
         esp_timer_stop(clock_timer_handle_);
         esp_timer_delete(clock_timer_handle_);
@@ -224,7 +241,7 @@ void Application::Run() {
         MAIN_EVENT_NETWORK_CONNECTED | MAIN_EVENT_NETWORK_DISCONNECTED | MAIN_EVENT_TOGGLE_CHAT |
         MAIN_EVENT_START_LISTENING | MAIN_EVENT_STOP_LISTENING | MAIN_EVENT_ACTIVATION_DONE |
         MAIN_EVENT_STATE_CHANGED | MAIN_EVENT_PLAYBACK_DRAINED | MAIN_EVENT_STARTUP_HINT_TIMEOUT |
-        MAIN_EVENT_PROTOCOL_PENDING;
+        MAIN_EVENT_PROTOCOL_PENDING | MAIN_EVENT_LISTEN_TIMEOUT;
 
     while (true) {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
@@ -305,6 +322,16 @@ void Application::Run() {
             if (GetDeviceState() == kDeviceStateListening) {
                 auto led = Board::GetInstance().GetLed();
                 led->OnStateChanged();
+            }
+        }
+
+        if (bits & MAIN_EVENT_LISTEN_TIMEOUT) {
+            if (GetDeviceState() == kDeviceStateListening) {
+                ESP_LOGI(TAG, "Listen window elapsed; finishing audio turn");
+                if (protocol_) {
+                    protocol_->SendStopListening();
+                }
+                SetDeviceState(kDeviceStateIdle);
             }
         }
 
@@ -633,7 +660,11 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+        // TTS packets can arrive immediately after the asynchronous "tts start"
+        // state transition is scheduled. Keep the receive window open from the
+        // transport callback so these packets are not dropped while the device
+        // is still in the listening state.
+        if (GetDeviceState() == kDeviceStateSpeaking || server_tts_stream_open_.load()) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -652,6 +683,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
+        server_tts_stream_open_.store(false);
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
@@ -709,11 +741,13 @@ void Application::InitializeProtocol() {
                 return;
             }
             if (strcmp(state->valuestring, "start") == 0) {
+                server_tts_stream_open_.store(true);
                 Schedule([this]() {
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
+                server_tts_stream_open_.store(false);
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
@@ -1105,6 +1139,9 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
+    if (listen_timeout_timer_ != nullptr && new_state != kDeviceStateListening) {
+        esp_timer_stop(listen_timeout_timer_);
+    }
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
@@ -1271,6 +1308,17 @@ void Application::StartListeningAudio() {
 
     ConfigureWakeWordForListening();
 
+#if CONFIG_BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
+    // This board has no playback reference for hardware AEC, and its analog
+    // microphone noise makes WebRTC VAD end turns on silence. Use a bounded
+    // window; faster-whisper trims leading/trailing silence on the Agent.
+    constexpr uint64_t kListenWindowUs = 5ULL * 1000 * 1000;
+    if (listen_timeout_timer_ != nullptr) {
+        esp_timer_stop(listen_timeout_timer_);
+        esp_timer_start_once(listen_timeout_timer_, kListenWindowUs);
+    }
+#endif
+
     // Play popup sound after ResetDecoder (in EnableVoiceProcessing) has been called
     if (play_popup_on_listening_) {
         play_popup_on_listening_ = false;
@@ -1330,6 +1378,19 @@ void Application::FinishVoiceCommand() {
 }
 
 void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
+#if CONFIG_STUDY_M1_CORE
+    if (GetDeviceState() == kDeviceStateSpeaking) {
+        AbortSpeaking(kAbortReasonNone);
+        audio_service_.ResetDecoder();
+        SetDeviceState(kDeviceStateIdle);
+    } else if (GetDeviceState() == kDeviceStateListening) {
+        if (protocol_) {
+            protocol_->SendStopListening();
+        }
+        audio_service_.ResetDecoder();
+        SetDeviceState(kDeviceStateIdle);
+    }
+#endif
     if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
         ESP_LOGW(TAG, "Ignoring notify message while device is busy");
         return;
@@ -1406,6 +1467,7 @@ void Application::Schedule(std::function<void()>&& callback) {
 void Application::AbortSpeaking(AbortReason reason) {
     ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
+    server_tts_stream_open_.store(false);
     if (protocol_) {
         protocol_->SendAbortSpeaking(reason);
     }
