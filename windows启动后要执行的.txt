@@ -1,2 +1,0 @@
-C:\Users\itrice\projects-ssaa\TcpRelay.exe 8000 172.23.244.172 8000
-C:\Users\itrice\projects-ssaa\TcpRelay.exe 8003 172.23.244.172 8003
