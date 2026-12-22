@@ -56,6 +56,16 @@ const uint8_t kDigits[10][5] = {
 
 const uint8_t kGlyphColon[5] = {0x00, 0x36, 0x36, 0x00, 0x00};
 const uint8_t kGlyphDash[5] = {0x08, 0x08, 0x08, 0x08, 0x08};
+const uint8_t kGlyphA[5] = {0x7E, 0x11, 0x11, 0x11, 0x7E};
+const uint8_t kGlyphD[5] = {0x7F, 0x41, 0x41, 0x22, 0x1C};
+const uint8_t kGlyphE[5] = {0x7F, 0x49, 0x49, 0x49, 0x41};
+const uint8_t kGlyphI[5] = {0x00, 0x41, 0x7F, 0x41, 0x00};
+const uint8_t kGlyphN[5] = {0x7F, 0x02, 0x0C, 0x02, 0x7F};
+const uint8_t kGlyphO[5] = {0x3E, 0x41, 0x41, 0x41, 0x3E};
+const uint8_t kGlyphR[5] = {0x7F, 0x09, 0x19, 0x29, 0x46};
+const uint8_t kGlyphX[5] = {0x63, 0x14, 0x08, 0x14, 0x63};
+const uint8_t kGlyphY[5] = {0x07, 0x08, 0x70, 0x08, 0x07};
+const uint8_t kGlyphSpace[5] = {0x00, 0x00, 0x00, 0x00, 0x00};
 
 // UC8179 waveform tables from the Good Display/Seeed_GFX driver that has
 // already refreshed this exact panel successfully. A Good Display panel without
@@ -97,6 +107,19 @@ const uint8_t* GlyphFor(char c) {
     }
     if (c == ':') {
         return kGlyphColon;
+    }
+    switch (c) {
+        case 'A': return kGlyphA;
+        case 'D': return kGlyphD;
+        case 'E': return kGlyphE;
+        case 'I': return kGlyphI;
+        case 'N': return kGlyphN;
+        case 'O': return kGlyphO;
+        case 'R': return kGlyphR;
+        case 'X': return kGlyphX;
+        case 'Y': return kGlyphY;
+        case ' ': return kGlyphSpace;
+        default: return nullptr;
     }
     if (c == '-') {
         return kGlyphDash;
@@ -470,6 +493,26 @@ bool Epaper75Display::ShowPage(const uint8_t* frame, bool allow_partial) {
     }
     RequestRefresh();
     return true;
+}
+
+void Epaper75Display::ShowStandby(const char* text) {
+    if (!initialized_ || text == nullptr) {
+        return;
+    }
+    {
+        std::lock_guard<std::timed_mutex> guard(mutex_);
+        memset(page_, 0xFF, kFrameBytes);
+        ComposeLocked();
+        constexpr int scale = 6;
+        constexpr int glyph_advance = 6 * scale;
+        const int width = static_cast<int>(strlen(text)) * glyph_advance - scale;
+        const int x = std::max(0, (kWidth - width) / 2);
+        const int y = (kHeight - 7 * scale) / 2;
+        DrawTextLocked(x, y, text, scale);
+        dirty_ = true;
+        page_dirty_ = true;
+    }
+    RequestRefresh();
 }
 
 void Epaper75Display::SetBatteryLevel(int percent) {
