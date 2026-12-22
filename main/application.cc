@@ -1454,6 +1454,13 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
     ESP_LOGI(TAG, "Notification playback %lu %s", static_cast<unsigned long>(playback_id),
              success ? "completed" : "failed");
     StopNotification();
+#if CONFIG_STUDY_M1_CORE
+    if (success && GetDeviceState() == kDeviceStateIdle) {
+        // 听写音频播完后开启已有的有限监听窗口，让“下一个/再听一遍”
+        // 可以直接进入 Agent；无人说话时由 listen_timeout_timer_ 自动关闭。
+        StartListening();
+    }
+#endif
 }
 
 void Application::Schedule(std::function<void()>&& callback) {
