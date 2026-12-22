@@ -61,8 +61,6 @@ public:
     // the call returns. Returns false when the frame is unusable.
     bool ShowPage(const uint8_t* frame) override;
     bool ShowPage(const uint8_t* frame, bool allow_partial) override;
-    // Local ASCII-only idle page shown until the Agent pushes a server page.
-    void ShowStandby(const char* text);
 
     // Local status strip values; pass a negative value to hide an item.
     void SetBatteryLevel(int percent);

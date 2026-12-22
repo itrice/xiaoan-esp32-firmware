@@ -5,7 +5,6 @@
 #include "codecs/no_audio_codec.h"
 #include "config.h"
 #include "display/epd_display/epd_display_75.h"
-#include "study/m1_device_config.h"
 #include "study/study_controller.h"
 
 #include <driver/gpio.h>
@@ -117,10 +116,6 @@ public:
         startup_home_pending_ = false;
 #if CONFIG_STUDY_M1_CORE
         StudyController::GetInstance().EnsureM1Pairing();
-        study_m1::DeviceConfig config;
-        if (study_m1::LoadDeviceConfig(&config)) {
-            display_.ShowStandby("XIAOAN READY");
-        }
 #else
         StudyController::GetInstance().ShowHome();
 #endif
