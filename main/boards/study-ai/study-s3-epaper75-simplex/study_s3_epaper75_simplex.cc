@@ -85,7 +85,8 @@ public:
         : boot_button_(BOOT_BUTTON_GPIO),
           display_(Epaper75Display::Pins{EPD_SPI_HOST, EPD_SPI_SCK_PIN, EPD_SPI_MOSI_PIN,
                                          EPD_SPI_CS_PIN, EPD_DC_PIN, EPD_RST_PIN, EPD_BUSY_PIN,
-                                         EPD_BUSY_ACTIVE_LOW != 0, true}) {
+                                         EPD_BUSY_ACTIVE_LOW != 0,
+                                         EPD_USE_GOOD_DISPLAY_LUT != 0}) {
         InitializeDisplay();
         InitializeButtons();
 

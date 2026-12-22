@@ -43,6 +43,10 @@
 // opposite way round the first refresh will time out after 20 s and log
 // "BUSY stayed asserted"; set this to 0 then.
 #define EPD_BUSY_ACTIVE_LOW 1
+// This wiring/panel batch was verified with the original dual-polarity UC8179
+// waveform. Loading the Good Display LUT / same-polarity RAM path made the
+// panel refresh but remain blank.
+#define EPD_USE_GOOD_DISPLAY_LUT 0
 // Fast waveform only for consecutive Chinese/English vocabulary pages and
 // small status-strip updates. Dashboard and math pages always force a full
 // refresh; the display driver also schedules a full cleanup every 15 partials.
