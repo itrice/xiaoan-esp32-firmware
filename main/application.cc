@@ -276,6 +276,24 @@ void Application::Run() {
             if (audio_service_.IsPlaybackIdle()) {
                 notify_player_.OnPlaybackDrained();
             }
+#if CONFIG_STUDY_M1_CORE
+            if (pending_startup_listening_ && audio_service_.IsPlaybackIdle()) {
+                pending_startup_listening_ = false;
+                if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty() &&
+                    protocol_ != nullptr) {
+                    const ListeningMode mode = GetDefaultListeningMode();
+                    if (protocol_->IsAudioChannelOpened()) {
+                        ESP_LOGI(TAG, "Startup greeting finished; entering listening mode=%s",
+                                 mode == kListeningModeAutoStop ? "auto" : "realtime");
+                        SetListeningMode(mode);
+                    } else if (SetDeviceState(kDeviceStateConnecting)) {
+                        ESP_LOGI(TAG, "Startup greeting finished; opening automatic listening mode=%s",
+                                 mode == kListeningModeAutoStop ? "auto" : "realtime");
+                        Schedule([this, mode]() { ContinueOpenAudioChannel(mode); });
+                    }
+                }
+            }
+#endif
             // Deferred listening start (auto mode): the playback queue has
             // drained, so it is now safe to enable voice processing.
             if (pending_listening_start_ && GetDeviceState() == kDeviceStateListening &&
@@ -435,7 +453,14 @@ void Application::HandleActivationDoneEvent() {
     const bool has_error = !last_error_message_.empty();
     if (!startup_completed_) {
         startup_completed_ = true;
+#if CONFIG_STUDY_M1_CORE
+        // The welcome greeting is the activation cue on study devices. Once
+        // its playback drains, open an auto-stop listening turn directly.
+        pending_startup_wake_word_hint_ = false;
+        pending_startup_listening_ = !has_error;
+#else
         pending_startup_wake_word_hint_ = !has_error;
+#endif
     }
     if (!has_error) {
         auto display = Board::GetInstance().GetDisplay();
