@@ -180,6 +180,7 @@ private:
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     std::atomic<bool> sleep_mode_{false};
     std::atomic<bool> server_tts_stream_open_{false};
+    std::atomic<bool> local_vad_speaking_{false};
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
     esp_timer_handle_t listen_timeout_timer_ = nullptr;

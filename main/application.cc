@@ -123,6 +123,7 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
     };
     callbacks.on_vad_change = [this](bool speaking) {
+        local_vad_speaking_.store(speaking);
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
     callbacks.on_playback_drained = [this]() {
@@ -320,6 +321,18 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_VAD_CHANGE) {
             if (GetDeviceState() == kDeviceStateListening) {
+                const bool speaking = local_vad_speaking_.load();
+                ESP_LOGI(TAG, "Local VAD %s", speaking ? "speech" : "silence");
+#if CONFIG_BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
+                // Match Xiaozhi Server's no-voice policy: speech activity
+                // refreshes the idle window, while the server decides when the
+                // spoken command has actually ended.
+                if (speaking && listen_timeout_timer_ != nullptr) {
+                    constexpr uint64_t kNoVoiceFallbackUs = 120ULL * 1000 * 1000;
+                    esp_timer_stop(listen_timeout_timer_);
+                    esp_timer_start_once(listen_timeout_timer_, kNoVoiceFallbackUs);
+                }
+#endif
                 auto led = Board::GetInstance().GetLed();
                 led->OnStateChanged();
             }
@@ -327,7 +340,7 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_LISTEN_TIMEOUT) {
             if (GetDeviceState() == kDeviceStateListening) {
-                ESP_LOGI(TAG, "Listen window elapsed; finishing audio turn");
+                ESP_LOGI(TAG, "No-voice fallback elapsed (120s); finishing audio turn");
                 if (protocol_) {
                     protocol_->SendStopListening();
                 }
@@ -1304,18 +1317,24 @@ void Application::StartListeningAudio() {
 
     // Send the start listening command
     protocol_->SendStartListening(listening_mode_);
+    ESP_LOGI(TAG, "Listen start mode=%s",
+             listening_mode_ == kListeningModeManualStop
+                 ? "manual"
+                 : (listening_mode_ == kListeningModeRealtime ? "realtime" : "auto"));
     audio_service_.EnableVoiceProcessing(true);
 
     ConfigureWakeWordForListening();
 
 #if CONFIG_BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
-    // This board has no playback reference for hardware AEC, and its analog
-    // microphone noise makes WebRTC VAD end turns on silence. Use a bounded
-    // window; faster-whisper trims leading/trailing silence on the Agent.
-    constexpr uint64_t kListenWindowUs = 5ULL * 1000 * 1000;
+    // Xiaozhi's smooth auto-stop comes from server-side Silero VAD: command
+    // audio ends after about 200 ms of silence, without waiting for a device
+    // timer. This board's timer is only the upstream-style 120 s no-voice
+    // safety fallback. Local speech activity refreshes it and the Agent's VAD
+    // finalizes ordinary commands as soon as the user stops speaking.
+    constexpr uint64_t kNoVoiceFallbackUs = 120ULL * 1000 * 1000;
     if (listen_timeout_timer_ != nullptr) {
         esp_timer_stop(listen_timeout_timer_);
-        esp_timer_start_once(listen_timeout_timer_, kListenWindowUs);
+        esp_timer_start_once(listen_timeout_timer_, kNoVoiceFallbackUs);
     }
 #endif
 
@@ -1456,9 +1475,13 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
     StopNotification();
 #if CONFIG_STUDY_M1_CORE
     if (success && GetDeviceState() == kDeviceStateIdle) {
-        // 听写音频播完后开启已有的有限监听窗口，让“下一个/再听一遍”
-        // 可以直接进入 Agent；无人说话时由 listen_timeout_timer_ 自动关闭。
-        StartListening();
+        // Resume with the same auto-stop mode as a normal wake-word turn.
+        // StartListening() is the physical/manual path and would send
+        // "mode=manual", preventing server-side VAD from ending commands.
+        const ListeningMode mode = GetDefaultListeningMode();
+        ESP_LOGI(TAG, "Dictation playback finished; resume listening mode=%s",
+                 mode == kListeningModeAutoStop ? "auto" : "realtime");
+        SetListeningMode(mode);
     }
 #endif
 }
