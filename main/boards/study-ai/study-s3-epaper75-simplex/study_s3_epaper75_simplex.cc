@@ -119,6 +119,7 @@ public:
         StudyController::GetInstance().EnsureM1Pairing();
         study_m1::DeviceConfig config;
         if (study_m1::LoadDeviceConfig(&config)) {
+            ESP_LOGI(TAG, "requesting authenticated home dashboard");
             StudyController::GetInstance().ShowHome();
         }
 #else
