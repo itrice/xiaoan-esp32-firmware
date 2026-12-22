@@ -45,7 +45,8 @@ int JsonInt(const cJSON* object, const char* key, int fallback) {
 
 std::string HttpHeader(esp_http_client_handle_t client, const char* name) {
     char* value = nullptr;
-    if (esp_http_client_get_header(client, name, &value) == ESP_OK && value != nullptr) {
+    if (esp_http_client_get_response_header(client, name, &value) == ESP_OK &&
+        value != nullptr) {
         return value;
     }
     return {};
@@ -336,7 +337,8 @@ int StudyClient::FetchPage(const std::string& path_or_url, const std::string& et
                 // The live backend answers with a quoted ETag; keep it verbatim and
                 // send it back unchanged in If-None-Match.
                 char* etag_value = nullptr;
-                if (esp_http_client_get_header(client, "ETag", &etag_value) == ESP_OK &&
+                if (esp_http_client_get_response_header(client, "ETag", &etag_value) ==
+                        ESP_OK &&
                     etag_value != nullptr) {
                     response_etag = etag_value;
                 }
