@@ -11,7 +11,10 @@
 
 #include <cJSON.h>
 
+#include <algorithm>
 #include <cstring>
+#include <limits>
+#include <string_view>
 #include <utility>
 
 #define TAG "StudyClient"
@@ -45,11 +48,51 @@ int JsonInt(const cJSON* object, const char* key, int fallback) {
 
 std::string HttpHeader(esp_http_client_handle_t client, const char* name) {
     char* value = nullptr;
-    if (esp_http_client_get_response_header(client, name, &value) == ESP_OK &&
-        value != nullptr) {
+    if (esp_http_client_get_response_header(client, name, &value) == ESP_OK && value != nullptr) {
         return value;
     }
     return {};
+}
+
+std::string TrimHeader(std::string_view value) {
+    const size_t begin = value.find_first_not_of(" \t");
+    if (begin == std::string_view::npos) {
+        return {};
+    }
+    const size_t end = value.find_last_not_of(" \t");
+    return std::string(value.substr(begin, end - begin + 1));
+}
+
+bool IsSafeMetadataToken(std::string_view value, size_t max_length) {
+    if (value.empty() || value.size() > max_length) {
+        return false;
+    }
+    return std::all_of(value.begin(), value.end(), [](char character) {
+        const unsigned char value = static_cast<unsigned char>(character);
+        return value >= 0x21 && value <= 0x7e;
+    });
+}
+
+bool ParsePositiveDecimal(std::string_view value, uint64_t* result) {
+    if (value.empty() || result == nullptr) {
+        return false;
+    }
+    uint64_t parsed = 0;
+    for (char character : value) {
+        if (character < '0' || character > '9') {
+            return false;
+        }
+        const uint64_t digit = static_cast<uint64_t>(character - '0');
+        if (parsed > (std::numeric_limits<uint64_t>::max() - digit) / 10) {
+            return false;
+        }
+        parsed = parsed * 10 + digit;
+    }
+    if (parsed == 0) {
+        return false;
+    }
+    *result = parsed;
+    return true;
 }
 
 int PublicJsonRequest(const char* method, const std::string& url, const std::string& body,
@@ -337,8 +380,7 @@ int StudyClient::FetchPage(const std::string& path_or_url, const std::string& et
                 // The live backend answers with a quoted ETag; keep it verbatim and
                 // send it back unchanged in If-None-Match.
                 char* etag_value = nullptr;
-                if (esp_http_client_get_response_header(client, "ETag", &etag_value) ==
-                        ESP_OK &&
+                if (esp_http_client_get_response_header(client, "ETag", &etag_value) == ESP_OK &&
                     etag_value != nullptr) {
                     response_etag = etag_value;
                 }
@@ -467,24 +509,31 @@ std::string StudyClient::DictationAudioUrl(const std::string& subject, int item_
 
 #if CONFIG_STUDY_M1_CORE
 int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
-                             std::string& response_etag, std::string& error) {
+                             M1PageResponseMetadata& response_metadata, std::string& error) {
     if (!study_m1::IsOpaqueId(page_id)) {
         error = "invalid page id";
-        return -4;
+        return -1;
     }
-    return FetchM1Frame("/device/v1/pages/" + page_id, etag, frame, response_etag, error);
+    return FetchM1Frame("/device/v1/pages/" + page_id, etag, frame, nullptr, &response_metadata,
+                        true, error);
 }
 
-int StudyClient::FetchM1Home(const std::string& etag, uint8_t* frame,
-                             std::string& response_etag, std::string& error) {
-    return FetchM1Frame("/device/v1/home", etag, frame, response_etag, error);
+int StudyClient::FetchM1Home(const std::string& etag, uint8_t* frame, std::string& response_etag,
+                             std::string& error) {
+    return FetchM1Frame("/device/v1/home", etag, frame, &response_etag, nullptr, false, error);
 }
 
 int StudyClient::FetchM1Frame(const std::string& resource_path, const std::string& etag,
-                              uint8_t* frame, std::string& response_etag,
+                              uint8_t* frame, std::string* response_etag,
+                              M1PageResponseMetadata* response_metadata, bool require_page_metadata,
                               std::string& error) {
     error.clear();
-    response_etag.clear();
+    if (response_etag != nullptr) {
+        response_etag->clear();
+    }
+    if (response_metadata != nullptr) {
+        *response_metadata = {};
+    }
     if (frame == nullptr) {
         error = "null page buffer";
         return -1;
@@ -512,47 +561,99 @@ int StudyClient::FetchM1Frame(const std::string& resource_path, const std::strin
     if (!etag.empty()) {
         esp_http_client_set_header(client, "If-None-Match", etag.c_str());
     }
-    int result = -1;
+    int result = -5;
     if (esp_http_client_open(client, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(client);
+        if (esp_http_client_fetch_headers(client) != ESP_OK) {
+            error = "cannot read page response headers";
+            esp_http_client_close(client);
+            esp_http_client_cleanup(client);
+            return -5;
+        }
         const int status = esp_http_client_get_status_code(client);
         const bool chunked = esp_http_client_is_chunked_response(client);
         const int64_t content_length = chunked ? -1 : esp_http_client_get_content_length(client);
-        std::string etag_value = HttpHeader(client, "ETag");
+        std::string etag_value = TrimHeader(HttpHeader(client, "ETag"));
         if (etag_value.empty()) {
-            etag_value = HttpHeader(client, "X-Etag");
+            etag_value = TrimHeader(HttpHeader(client, "X-Etag"));
         }
-        const auto disposition = study_m1::ClassifyPageResponse(
-            status, content_length, HttpHeader(client, "Content-Type"),
-            HttpHeader(client, "Content-Encoding"), etag_value, !etag.empty(), &error);
+        M1PageResponseMetadata page_metadata;
+        page_metadata.etag = etag_value;
+        bool metadata_valid = true;
+        if (require_page_metadata && (status == 200 || status == 304)) {
+            page_metadata.layout_version = TrimHeader(HttpHeader(client, "X-Layout-Version"));
+            page_metadata.page_type = TrimHeader(HttpHeader(client, "X-Page-Type"));
+            std::string expires_at = TrimHeader(HttpHeader(client, "X-Page-Expires-At"));
+            std::string cache_epoch = TrimHeader(HttpHeader(client, "X-Cache-Epoch"));
+            metadata_valid = IsSafeMetadataToken(etag_value, 256) &&
+                             page_metadata.layout_version == study_m1::kLearningPageLayoutVersion &&
+                             study_m1::IsKnownPageType(page_metadata.page_type) &&
+                             study_m1::ParseUtcIso8601(expires_at, &page_metadata.expires_at) &&
+                             ParsePositiveDecimal(cache_epoch, &page_metadata.cache_epoch);
+            if (!metadata_valid) {
+                error = "invalid M1 page metadata";
+            }
+        }
+        const auto disposition =
+            metadata_valid
+                ? study_m1::ClassifyPageResponse(
+                      status, content_length, HttpHeader(client, "Content-Type"),
+                      HttpHeader(client, "Content-Encoding"), etag_value, !etag.empty(), &error)
+                : study_m1::PageDisposition::kInvalid;
         if (disposition == study_m1::PageDisposition::kAccept && status == 200) {
             int total = 0;
+            bool read_failed = false;
             while (total < kPageBytes) {
                 const int read = esp_http_client_read(
                     client, reinterpret_cast<char*>(frame) + total, kPageBytes - total);
-                if (read <= 0) {
+                if (read < 0) {
+                    read_failed = true;
+                    break;
+                }
+                if (read == 0) {
                     break;
                 }
                 total += read;
             }
-            if (total != kPageBytes) {
+            if (read_failed) {
+                error = "page read failed";
+                result = -5;
+            } else if (total != kPageBytes) {
                 error = total < kPageBytes ? "short page" : "oversized page";
+                result = total < kPageBytes ? -5 : -1;
             } else if (chunked) {
                 char extra = 0;
                 const int extra_read = esp_http_client_read(client, &extra, 1);
-                if (extra_read != 0) {
+                if (extra_read < 0) {
+                    error = "page read failed";
+                    result = -5;
+                } else if (extra_read != 0) {
                     error = extra_read > 0 ? "oversized page" : "page read failed";
+                    result = extra_read > 0 ? -1 : -5;
                 } else {
-                    response_etag = etag_value;
+                    if (response_etag != nullptr) {
+                        *response_etag = etag_value;
+                    }
+                    if (response_metadata != nullptr) {
+                        *response_metadata = page_metadata;
+                    }
                     result = 1;
                 }
             } else {
-                response_etag = etag_value;
+                if (response_etag != nullptr) {
+                    *response_etag = etag_value;
+                }
+                if (response_metadata != nullptr) {
+                    *response_metadata = page_metadata;
+                }
                 result = 1;
             }
         } else if (disposition == study_m1::PageDisposition::kAccept) {
             error = "unexpected page status";
+            result = -1;
         } else if (disposition == study_m1::PageDisposition::kNotModified) {
+            if (response_metadata != nullptr) {
+                *response_metadata = page_metadata;
+            }
             result = 0;
         } else if (disposition == study_m1::PageDisposition::kStale) {
             result = -2;
@@ -562,12 +663,19 @@ int StudyClient::FetchM1Frame(const std::string& resource_path, const std::strin
             result = -4;
         } else if (disposition == study_m1::PageDisposition::kUnavailable) {
             result = -5;
+        } else if (disposition == study_m1::PageDisposition::kInvalid) {
+            if (error.empty()) {
+                error = "invalid page response";
+            }
+            result = -1;
         } else if (error.empty()) {
             error = "page http " + std::to_string(status);
+            result = -1;
         }
         esp_http_client_close(client);
     } else {
         error = "cannot connect to agent";
+        result = -5;
     }
     esp_http_client_cleanup(client);
     return result;
@@ -594,8 +702,7 @@ bool StudyClient::CreateM1PairingClaim(M1PairingClaim& out, std::string& error) 
     }
     std::string body;
     const int status = PublicJsonRequest(
-        "POST", origin + "/device/v1/pairing/claims",
-        R"({"name":"小安学习终端","kind":"eink"})",
+        "POST", origin + "/device/v1/pairing/claims", R"({"name":"小安学习终端","kind":"eink"})",
         {{"Accept", "application/json"}, {"Content-Type", "application/json"}}, body, error);
     if (status != 201) {
         if (error.empty()) {
@@ -630,8 +737,7 @@ int StudyClient::FetchM1PairingPage(const M1PairingClaim& claim, uint8_t* frame,
     if (!study_m1::LoadAgentOrigin(&origin, &error)) {
         return -1;
     }
-    const std::string url =
-        origin + "/device/v1/pairing/claims/" + claim.claim_id + "/page";
+    const std::string url = origin + "/device/v1/pairing/claims/" + claim.claim_id + "/page";
     esp_http_client_config_t config = {};
     config.url = url.c_str();
     config.timeout_ms = kHttpTimeoutMs;
@@ -687,8 +793,7 @@ int StudyClient::PollM1PairingClaim(const M1PairingClaim& claim, std::string& de
     const std::string body_json = "{\"pollSecret\":\"" + claim.poll_secret + "\"}";
     std::string body;
     const int status = PublicJsonRequest(
-        "POST", origin + "/device/v1/pairing/claims/" + claim.claim_id + "/claim",
-        body_json,
+        "POST", origin + "/device/v1/pairing/claims/" + claim.claim_id + "/claim", body_json,
         {{"Accept", "application/json"}, {"Content-Type", "application/json"}}, body, error);
     if (status == 202) {
         return 0;
@@ -720,8 +825,8 @@ int StudyClient::PollM1PairingClaim(const M1PairingClaim& claim, std::string& de
     return 1;
 }
 #else
-int StudyClient::FetchM1Page(const std::string&, const std::string&, uint8_t*, std::string&,
-                             std::string& error) {
+int StudyClient::FetchM1Page(const std::string&, const std::string&, uint8_t*,
+                             M1PageResponseMetadata&, std::string& error) {
     error = "M1 core is not enabled for this board";
     return -1;
 }

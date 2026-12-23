@@ -10,6 +10,7 @@
 #include <atomic>
 #endif
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -43,8 +44,7 @@ public:
     void Prev();
     void ToggleAnswer();
     void PlayCurrentAudio();
-    void StartPomodoro(int minutes, std::string music_url = "",
-                       std::string music_title = "");
+    void StartPomodoro(int minutes, std::string music_url = "", std::string music_title = "");
     void StopPomodoro();
 
     // Dictation session (firmware side): fetch the queue, play each word's
@@ -73,6 +73,7 @@ public:
     // ignored while a non-dictation task is active).
     bool HandleM1Key();
 #if CONFIG_STUDY_M1_CORE
+    void ApplyM1CacheEpoch(uint64_t cache_epoch);
     void ShowM1Page(const std::string& page_id, bool allow_partial);
     void PlayM1Audio(const std::string& audio_id);
 #endif
@@ -106,12 +107,14 @@ private:
         kM1ShowHome,
         kM1PlayAudio,
         kM1StatusText,
+        kM1ApplyCacheEpoch,
 #endif
     };
 
     struct CommandMessage {
         Command command = Command::kReloadQueue;
         int value = 0;
+        uint64_t value64 = 0;
         // FreeRTOS queues copy this struct byte for byte, so the payload must be
         // inline storage: an std::string member would leave the queue holding a
         // pointer into the sender's local temporary. 257 bytes covers an
@@ -146,7 +149,10 @@ private:
     void SetM1KeyStateFromStatus(const std::string& status);
     void SendNextM1Event();
     void EnsureM1ResumeQueued();
-    void ClearM1Page();
+    bool LoadM1CachedPage(const std::string& page_id, M1PageResponseMetadata* metadata);
+    bool EstablishM1CacheEpoch(uint64_t cache_epoch);
+    void ClearM1Authorization();
+    void ClearM1Page(bool clear_cache);
 #endif
 
     StudyPageSink* sink_ = nullptr;
@@ -176,7 +182,11 @@ private:
     std::string m1_page_etag_;
     std::string m1_home_etag_;
 #if CONFIG_STUDY_M1_CORE
+    std::unique_ptr<study_m1::BlobStore> m1_store_;
     study_m1::DeviceEventQueue m1_events_;
+    study_m1::DevicePageCache m1_page_cache_;
+    uint64_t m1_cache_epoch_ = 0;
+    bool m1_cache_trusted_ = false;
     std::atomic<bool> m1_key_enabled_{false};
     std::atomic<bool> m1_key_dictation_{false};
     std::atomic<M1KeyPhase> m1_key_phase_{M1KeyPhase::kIdle};

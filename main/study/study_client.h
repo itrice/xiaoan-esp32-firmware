@@ -34,15 +34,23 @@ struct StudyQueue {
 /** One dictation entry from /api/vocab/dictation. */
 struct DictationItem {
     int item_id = 0;
-    std::string subject;   // chinese / english
-    std::string prompt;    // 语文: 拼音; 英语: 中文释义
-    std::string list_type; // 会写 / 词语 / 单词
+    std::string subject;    // chinese / english
+    std::string prompt;     // 语文: 拼音; 英语: 中文释义
+    std::string list_type;  // 会写 / 词语 / 单词
 };
 
 struct M1PairingClaim {
     std::string claim_id;
     std::string poll_secret;
     std::string expires_at;
+};
+
+struct M1PageResponseMetadata {
+    std::string etag;
+    std::string layout_version;
+    std::string page_type;
+    uint64_t expires_at = 0;
+    uint64_t cache_epoch = 0;
 };
 
 /**
@@ -91,7 +99,7 @@ public:
     //  -5 = transient service unavailable (429/5xx)
     // Only result 1 permits a new page to reach the panel.
     int FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
-                    std::string& response_etag, std::string& error);
+                    M1PageResponseMetadata& response_metadata, std::string& error);
     // Server-rendered home dashboard, proxied by Agent with device auth.
     int FetchM1Home(const std::string& etag, uint8_t* frame, std::string& response_etag,
                     std::string& error);
@@ -115,7 +123,8 @@ private:
     std::string Resolve(const std::string& path) const;
     std::string LoadBaseUrl() const;
     int FetchM1Frame(const std::string& resource_path, const std::string& etag, uint8_t* frame,
-                     std::string& response_etag, std::string& error);
+                     std::string* response_etag, M1PageResponseMetadata* response_metadata,
+                     bool require_page_metadata, std::string& error);
 
     mutable std::string base_url_;
 };
