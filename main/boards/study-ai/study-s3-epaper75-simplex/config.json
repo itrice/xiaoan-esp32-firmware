@@ -6,6 +6,8 @@
     "builds": [
         {
             "name": "study-epaper-75-simplex",
+            "default_language": "zh-CN",
+            "default_wake_word": "wn9_nihaoxiaoan_tts2",
             "sdkconfig_append": [
                 "CONFIG_OTA_URL=\"http://192.168.1.66:18000/xiaozhi/ota/\"",
                 "CONFIG_STUDY_M1_AGENT_ORIGIN=\"http://192.168.1.66:18000\"",

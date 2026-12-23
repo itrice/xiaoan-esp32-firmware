@@ -1748,8 +1748,11 @@ def build_board(
         config_filename: config.json name (default: config.json)
         name_filter: build["name"] to compile
         create_zip: package merged-binary.bin under releases/ when true
-        language: optional locale such as zh-CN; defaults to en-US when omitted
-        wake_word: optional model/alias; otherwise selected from language and board support
+        language: optional locale such as zh-CN; falls back to the build's
+            ``default_language`` (when configured), then en-US
+        wake_word: optional model/alias; falls back to the build's
+            ``default_wake_word`` when the selected language matches its
+            ``default_language``, otherwise selected from language and board support
         build_options: optional semantic, board-validated option values
         artifact_dir: optional directory that receives <name>_v<version>_{app,merged}.bin
     """
@@ -1829,8 +1832,25 @@ def build_board(
         ]
         build_option_sdkconfig: list[str] = []
         selected_build_options: Optional[dict[str, object]] = None
+        default_language = build.get("default_language")
+        if default_language is not None and (
+            not isinstance(default_language, str) or not default_language.strip()
+        ):
+            raise ValueError(
+                f"{cfg_path}: build {name!r} default_language must be a non-empty locale"
+            )
+        default_wake_word = build.get("default_wake_word")
+        if default_wake_word is not None and (
+            not isinstance(default_wake_word, str) or not default_wake_word.strip()
+        ):
+            raise ValueError(
+                f"{cfg_path}: build {name!r} default_wake_word must be a non-empty model"
+            )
+        effective_language = language
+        if effective_language is None:
+            effective_language = default_language
         selected_language, option = _language_sdkconfig_option(
-            _DEFAULT_LANGUAGE if language is None else language
+            _DEFAULT_LANGUAGE if effective_language is None else effective_language
         )
         user_options.append(option)
         validation_symbols.append(
@@ -1841,9 +1861,15 @@ def build_board(
         if requested_wake_word is None:
             requested_wake_word = "disabled"
             if wake_word_supported:
-                requested_wake_word = (
-                    "nihaoxiaozhi" if selected_language in {"zh-CN", "zh-TW"} else "hiesp"
-                )
+                if (
+                    default_wake_word
+                    and selected_language == (default_language or _DEFAULT_LANGUAGE)
+                ):
+                    requested_wake_word = default_wake_word
+                else:
+                    requested_wake_word = (
+                        "nihaoxiaozhi" if selected_language in {"zh-CN", "zh-TW"} else "hiesp"
+                    )
         (
             selected_wake_word,
             wake_word_options,

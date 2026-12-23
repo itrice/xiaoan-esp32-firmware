@@ -6,6 +6,8 @@
     "builds": [
         {
             "name": "study-tft-18",
+            "default_language": "zh-CN",
+            "default_wake_word": "wn9_nihaoxiaoan_tts2",
             "sdkconfig_append": [
                 "CONFIG_OTA_URL=\"http://192.168.1.66:18100/xiaozhi/ota/\"",
                 "CONFIG_ESP_TASK_WDT_PANIC=y"

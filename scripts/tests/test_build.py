@@ -1699,7 +1699,7 @@ class LanguageBuildTests(unittest.TestCase):
         ):
             yield prepare, configure, validate
 
-    def test_all_variants_default_to_english_and_accept_every_language(self):
+    def test_variants_use_board_or_english_default_and_accept_every_language(self):
         with contextlib.redirect_stderr(io.StringIO()):
             variants = build._collect_variants(idf_version=(6, 1, 0))
         cmake = (ROOT / "main/CMakeLists.txt").read_text(encoding="utf-8")
@@ -1714,6 +1714,18 @@ class LanguageBuildTests(unittest.TestCase):
         self.assertEqual(set(language_options), set(build._collect_languages()))
         with self.mock_idf() as (_, configure, validate):
             for variant in variants:
+                cfg = json.loads(
+                    (ROOT / "main/boards" / variant["board"] / "config.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                build_entry = next(
+                    item
+                    for item in build._get_builds_for_idf(cfg, (6, 1, 0))
+                    if build._get_reported_name(item) == variant["name"]
+                )
+                default_language = build_entry.get("default_language")
+                default_wake_word = build_entry.get("default_wake_word")
                 for language in (None, *language_options):
                     with self.subTest(board=variant["board"], name=variant["name"],
                                       language=language):
@@ -1728,7 +1740,8 @@ class LanguageBuildTests(unittest.TestCase):
                         target, fragment, name, _ = configure.call_args.args
                         self.assertEqual(target, variant["target"])
                         self.assertEqual(name, variant["name"])
-                        expected = language_options["en-US" if language is None else language]
+                        effective_language = language or default_language or "en-US"
+                        expected = language_options[effective_language]
                         self.assertEqual(
                             [item for item in fragment if item.startswith("CONFIG_LANGUAGE_")],
                             [expected],
@@ -1736,10 +1749,16 @@ class LanguageBuildTests(unittest.TestCase):
                         validate.assert_any_call([expected.split("=", 1)[0]], "--language")
                         models = [item for item in fragment if item.startswith("CONFIG_SR_WN_")]
                         if variant["wake_word_supported"]:
-                            chinese = language in {"zh-CN", "zh-TW"}
-                            if target in {"esp32c3", "esp32c5", "esp32c6"}:
+                            if (
+                                default_wake_word
+                                and effective_language == (default_language or "en-US")
+                            ):
+                                model = default_wake_word.upper()
+                            elif target in {"esp32c3", "esp32c5", "esp32c6"}:
+                                chinese = effective_language in {"zh-CN", "zh-TW"}
                                 model = "WN9S_NIHAOXIAOZHI" if chinese else "WN9S_HIESP"
                             else:
+                                chinese = effective_language in {"zh-CN", "zh-TW"}
                                 model = "WN9_NIHAOXIAOZHI_TTS" if chinese else "WN9_HIESP"
                             self.assertEqual(models, [f"CONFIG_SR_WN_{model}=y"])
                             validate.assert_any_call(
@@ -1751,6 +1770,39 @@ class LanguageBuildTests(unittest.TestCase):
                             self.assertEqual(models, [])
                             self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", fragment)
                             validate.assert_any_call(["CONFIG_WAKE_WORD_DISABLED"], "--wake-word")
+
+    def test_study_boards_default_to_chinese_xiaoan_greeting(self):
+        with self.mock_idf() as (_, configure, validate):
+            for board, name in (
+                ("study-ai/study-s3-epaper75-simplex", "study-epaper-75-simplex"),
+                ("study-ai/study-s3-epaper75", "study-epaper-75"),
+                ("study-ai/study-s3-tft18", "study-tft-18"),
+                ("study-ai/reterminal-e1001", "reterminal-e1001"),
+            ):
+                with self.subTest(board=board):
+                    configure.reset_mock()
+                    validate.reset_mock()
+                    build.build_board(board, name_filter=name, idf_version=(6, 1, 0))
+                    fragment = configure.call_args.args[1]
+                    self.assertIn("CONFIG_LANGUAGE_ZH_CN=y", fragment)
+                    self.assertIn("CONFIG_SR_WN_WN9_NIHAOXIAOAN_TTS2=y", fragment)
+                    validate.assert_any_call(["CONFIG_LANGUAGE_ZH_CN"], "--language")
+                    validate.assert_any_call(
+                        ["CONFIG_USE_AFE_WAKE_WORD", "CONFIG_SR_WN_WN9_NIHAOXIAOAN_TTS2"],
+                        "--wake-word",
+                    )
+
+    def test_explicit_language_overrides_study_board_default(self):
+        with self.mock_idf() as (_, configure, _):
+            build.build_board(
+                "study-ai/study-s3-epaper75-simplex",
+                name_filter="study-epaper-75-simplex",
+                language="en-US",
+                idf_version=(6, 1, 0),
+            )
+            fragment = configure.call_args.args[1]
+            self.assertIn("CONFIG_LANGUAGE_EN_US=y", fragment)
+            self.assertIn("CONFIG_SR_WN_WN9_HIESP=y", fragment)
 
     def test_cli_default_and_explicit_locale_use_the_real_build_pipeline(self):
         with (
