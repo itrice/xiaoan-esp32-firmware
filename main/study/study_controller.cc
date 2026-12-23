@@ -207,13 +207,15 @@ void StudyController::RegisterMcpTools() {
 
 #if CONFIG_STUDY_M1_CORE
     server.AddTool("self.study.show_page", "Show the current opaque learning page.",
-                   PropertyList({Property("page_id", kPropertyTypeString).SetMaxLength(128)}),
+                   PropertyList({Property("page_id", kPropertyTypeString).SetMaxLength(128),
+                                 Property("allow_partial", kPropertyTypeBoolean, false)}),
                    [](const PropertyList& properties) -> ToolResult {
                        const std::string page_id = properties["page_id"].value<std::string>();
+                       const bool allow_partial = properties["allow_partial"].value<bool>();
                        if (!study_m1::IsOpaqueId(page_id)) {
                            return std::unexpected(std::string("invalid page_id"));
                        }
-                       StudyController::GetInstance().ShowM1Page(page_id);
+                       StudyController::GetInstance().ShowM1Page(page_id, allow_partial);
                        return std::string("ok");
                    });
     server.AddTool(
@@ -469,13 +471,13 @@ void StudyController::ShowPageFromServer(const std::string& url) {
 }
 
 #if CONFIG_STUDY_M1_CORE
-void StudyController::ShowM1Page(const std::string& page_id) {
+void StudyController::ShowM1Page(const std::string& page_id, bool allow_partial) {
     m1_connection_attached_.store(true);
     if (!m1_key_enabled_.load()) {
         m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
         m1_key_enabled_.store(true);
     }
-    EnqueueText(Command::kM1ShowPage, page_id);
+    EnqueueText(Command::kM1ShowPage, page_id, allow_partial ? 1 : 0);
 }
 
 void StudyController::PlayM1Audio(const std::string& audio_id) {
@@ -663,12 +665,13 @@ void StudyController::Enqueue(Command command, int value) {
     }
 }
 
-void StudyController::EnqueueText(Command command, const std::string& text) {
+void StudyController::EnqueueText(Command command, const std::string& text, int value) {
     if (commands_ == nullptr) {
         return;
     }
     CommandMessage message;
     message.command = command;
+    message.value = value;
     if (!text.empty()) {
         const size_t length = std::min(text.size(), sizeof(message.text) - 1);
         memcpy(message.text, text.data(), length);
@@ -1062,7 +1065,7 @@ void StudyController::Handle(CommandMessage& message) {
                                                                 error);
             }
             if (result == 1) {
-                if (sink_ != nullptr && !sink_->ShowPage(frame_, false)) {
+                if (sink_ != nullptr && !sink_->ShowPage(frame_, message.value != 0)) {
                     ESP_LOGE(TAG, "M1 page could not be queued for display");
                 } else {
                     m1_page_id_ = page_id;

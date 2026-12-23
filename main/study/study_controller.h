@@ -73,7 +73,7 @@ public:
     // ignored while a non-dictation task is active).
     bool HandleM1Key();
 #if CONFIG_STUDY_M1_CORE
-    void ShowM1Page(const std::string& page_id);
+    void ShowM1Page(const std::string& page_id, bool allow_partial);
     void PlayM1Audio(const std::string& audio_id);
 #endif
     void OnM1ChannelOpened();
@@ -134,7 +134,7 @@ private:
     void LoadCurrentPage();
     const StudyItem* CurrentItemLocked() const;
     void Enqueue(Command command, int value = 0);
-    void EnqueueText(Command command, const std::string& text);
+    void EnqueueText(Command command, const std::string& text, int value = 0);
     void ScheduleRetry();
     void CancelRetry();
 #if CONFIG_STUDY_M1_CORE

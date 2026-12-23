@@ -38,7 +38,7 @@ constexpr int kSpiClockHz = 10 * 1000 * 1000;
 constexpr int kBusyTimeoutMs = 20000;
 constexpr int kRefreshCoalesceMs = 50;
 // A partial refresh leaves faint ghosts behind; force a full one periodically.
-constexpr int kMaxPartialsBeforeFull = 15;
+constexpr int kMaxPartialsBeforeFull = 6;
 
 // 5x7 glyphs, one byte per column, bit 0 is the top row.
 const uint8_t kDigits[10][5] = {
