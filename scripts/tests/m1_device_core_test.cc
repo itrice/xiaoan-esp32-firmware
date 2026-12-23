@@ -31,7 +31,7 @@ public:
     }
 
     bool Erase(std::string_view key) override {
-        if (fail_writes) {
+        if (fail_writes || fail_erases) {
             return false;
         }
         values.erase(std::string(key));
@@ -41,6 +41,7 @@ public:
     std::map<std::string, std::string> values;
     bool fail_reads = false;
     bool fail_writes = false;
+    bool fail_erases = false;
 };
 
 void Check(bool condition, const char* message) {
@@ -374,6 +375,24 @@ void TestPersistentPageCache() {
     Check(study_m1::ClearPersistedCacheEpoch(&store), "cache epoch clears");
     Check(study_m1::LoadPersistedCacheEpoch(&store, &epoch, &error) && epoch == 0,
           "cleared cache epoch resets to unknown");
+
+    error.clear();
+    Check(study_m1::SavePersistedCacheEpoch(&store, 13, &error),
+          "cache epoch saves before revocation fallback");
+    store.fail_erases = true;
+    Check(study_m1::ClearPersistedCacheEpoch(&store),
+          "revocation falls back to a checksummed tombstone");
+    Check(store.values.count("epoch") == 1, "revocation tombstone is durable");
+    error.clear();
+    Check(study_m1::LoadPersistedCacheEpoch(&store, &epoch, &error) && epoch == 0 && error.empty(),
+          "tombstone keeps cache epoch untrusted without a parse error");
+    store.fail_erases = false;
+    Check(study_m1::SavePersistedCacheEpoch(&store, 14, &error) &&
+              study_m1::LoadPersistedCacheEpoch(&store, &epoch, &error) && epoch == 14,
+          "new epoch replaces a revocation tombstone");
+    store.fail_writes = true;
+    Check(!study_m1::ClearPersistedCacheEpoch(&store),
+          "failed erase and tombstone write are reported");
 }
 
 }  // namespace

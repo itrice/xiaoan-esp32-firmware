@@ -1003,9 +1003,21 @@ bool LoadPersistedCacheEpoch(BlobStore* store, uint64_t* epoch, std::string* err
     size_t offset = 4;
     uint8_t version = 0;
     uint64_t value = 0;
-    const bool valid = VerifyChecksum(record) && record.size() == 4 + 1 + 8 + 4 &&
-                       record.substr(0, 4) == "M1CE" && ReadU8(record, &offset, &version) &&
-                       version == 1 && ReadU64(record, &offset, &value) && value > 0;
+    if (!VerifyChecksum(record) || record.size() < 4 + 1 + 4 || record.substr(0, 4) != "M1CE" ||
+        !ReadU8(record, &offset, &version)) {
+        store->Erase(kEpochStoreKey);
+        *epoch = 0;
+        SetError(error, "discarded corrupt cache epoch");
+        return true;
+    }
+    if (version == 2 && record.size() == 4 + 1 + 4) {
+        // A checksummed tombstone durably revokes an epoch even when NVS erase
+        // fails but a replacement write succeeds.
+        *epoch = 0;
+        return true;
+    }
+    const bool valid = version == 1 && record.size() == 4 + 1 + 8 + 4 &&
+                       ReadU64(record, &offset, &value) && value > 0;
     if (!valid) {
         store->Erase(kEpochStoreKey);
         *epoch = 0;
@@ -1033,7 +1045,16 @@ bool SavePersistedCacheEpoch(BlobStore* store, uint64_t epoch, std::string* erro
 }
 
 bool ClearPersistedCacheEpoch(BlobStore* store) {
-    return store == nullptr || store->Erase(kEpochStoreKey);
+    if (store == nullptr) {
+        return true;
+    }
+    if (store->Erase(kEpochStoreKey)) {
+        return true;
+    }
+    std::string tombstone = "M1CE";
+    AppendU8(&tombstone, 2);
+    AppendChecksum(&tombstone);
+    return store->Write(kEpochStoreKey, tombstone);
 }
 
 }  // namespace study_m1

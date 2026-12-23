@@ -141,6 +141,7 @@ std::unique_ptr<Http> Ota::SetupHttp() {
 
 // Device-facing OTA contract: docs/ota.md.
 NetworkResult<> Ota::CheckVersion() {
+    has_server_config_ = false;
     auto& board = Board::GetInstance();
     auto app_desc = esp_app_get_description();
 
@@ -205,6 +206,7 @@ NetworkResult<> Ota::CheckVersion() {
         ESP_LOGE(TAG, "Failed to parse JSON response");
         return std::unexpected(NetworkError::ProtocolError());
     }
+    has_server_config_ = true;
 
     has_activation_code_ = false;
     has_activation_challenge_ = false;
@@ -305,8 +307,10 @@ NetworkResult<> Ota::CheckVersion() {
             value == std::trunc(value)) {
             cache_epoch_ = static_cast<uint64_t>(value);
         } else {
-            ESP_LOGW(TAG, "Ignoring invalid cache_epoch");
+            ESP_LOGW(TAG, "Invalid cache_epoch; persistent study cache will be revoked");
         }
+    } else {
+        ESP_LOGW(TAG, "Missing cache_epoch; persistent study cache will be revoked");
     }
 
     has_new_version_ = false;

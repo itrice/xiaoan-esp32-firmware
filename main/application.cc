@@ -451,7 +451,10 @@ void Application::HandleActivationDoneEvent() {
     SetDeviceState(kDeviceStateIdle);
 
 #if CONFIG_STUDY_M1_CORE
-    if (ota_->GetCacheEpoch() > 0) {
+    // A parsed OTA response with a missing or invalid epoch is passed as zero
+    // so the study worker revokes persisted trust. A transport failure alone
+    // must not erase a previously verified offline page.
+    if (ota_->HasServerConfig()) {
         StudyController::GetInstance().ApplyM1CacheEpoch(ota_->GetCacheEpoch());
     }
 #endif

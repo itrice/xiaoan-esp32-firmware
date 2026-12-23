@@ -104,6 +104,20 @@ void StudyController::Initialize(StudyPageSink* sink) {
                 ESP_LOGW(TAG, "%s", persistence_error.c_str());
             }
         }
+        if (!m1_cache_trusted_) {
+            // Fail closed after a corrupt/revoked epoch or an interrupted
+            // cleanup: discard any carried-over outbox/cache before the worker
+            // can use them, then keep the epoch absent for the next boot.
+            if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
+                ESP_LOGW(TAG, "M1 unusable cache epoch could not be revoked");
+            }
+            if (!m1_events_.Clear()) {
+                ESP_LOGW(TAG, "M1 untrusted event outbox could not be cleared");
+            }
+            if (!m1_page_cache_.Clear()) {
+                ESP_LOGW(TAG, "M1 untrusted page cache could not be cleared");
+            }
+        }
     }
 #endif
 
@@ -632,29 +646,36 @@ bool StudyController::LoadM1CachedPage(const std::string& page_id,
 }
 
 bool StudyController::EstablishM1CacheEpoch(uint64_t cache_epoch) {
-    if (cache_epoch == 0) {
-        m1_cache_trusted_ = false;
-        return false;
-    }
-    const bool epoch_changed = m1_cache_epoch_ != cache_epoch;
-    if (!epoch_changed && m1_cache_trusted_) {
+    if (cache_epoch == m1_cache_epoch_ && m1_cache_epoch_ != 0 && m1_cache_trusted_) {
         return true;
+    }
+    // Revoke trust before touching the payloads. If any later operation fails,
+    // a reboot must not reload the previous epoch and start trusting leftovers.
+    m1_cache_trusted_ = false;
+    m1_cache_epoch_ = 0;
+    bool ok = true;
+    if (m1_store_ != nullptr && !study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
+        ESP_LOGW(TAG, "M1 cache epoch could not be revoked");
+        ok = false;
     }
     if (!m1_page_cache_.Clear()) {
         ESP_LOGW(TAG, "M1 page cache could not be cleared for cache epoch");
-        m1_cache_trusted_ = false;
-        return false;
+        ok = false;
     }
     if (!m1_events_.Clear()) {
         ESP_LOGW(TAG, "M1 event outbox could not be cleared for cache epoch");
-        m1_cache_trusted_ = false;
+        ok = false;
+    }
+    if (cache_epoch == 0) {
+        return ok;
+    }
+    if (!ok) {
         return false;
     }
     if (m1_store_ != nullptr) {
         std::string epoch_error;
         if (!study_m1::SavePersistedCacheEpoch(m1_store_.get(), cache_epoch, &epoch_error)) {
             ESP_LOGW(TAG, "M1 cache epoch could not be saved: %s", epoch_error.c_str());
-            m1_cache_trusted_ = false;
             return false;
         }
     }
@@ -668,17 +689,17 @@ void StudyController::ClearM1Authorization() {
     settings.EraseKey("device_id");
     settings.EraseKey("device_token");
 
+    m1_cache_trusted_ = false;
+    m1_cache_epoch_ = 0;
+    if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
+        ESP_LOGW(TAG, "M1 cache epoch could not be cleared");
+    }
     if (!m1_events_.Clear()) {
         ESP_LOGW(TAG, "M1 event outbox could not be cleared");
     }
     if (!m1_page_cache_.Clear()) {
         ESP_LOGW(TAG, "M1 page cache could not be cleared");
     }
-    if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
-        ESP_LOGW(TAG, "M1 cache epoch could not be cleared");
-    }
-    m1_cache_epoch_ = 0;
-    m1_cache_trusted_ = false;
     m1_key_enabled_.store(false);
     m1_key_dictation_.store(false);
     m1_key_phase_.store(M1KeyPhase::kIdle);
@@ -806,7 +827,7 @@ void StudyController::EnqueueText(Command command, const std::string& text, int 
 
 #if CONFIG_STUDY_M1_CORE
 void StudyController::ApplyM1CacheEpoch(uint64_t cache_epoch) {
-    if (cache_epoch == 0 || commands_ == nullptr) {
+    if (commands_ == nullptr) {
         return;
     }
     CommandMessage message;
@@ -1179,7 +1200,7 @@ void StudyController::Handle(CommandMessage& message) {
                 }
                 break;
             }
-            if (!was_trusted || (previous_epoch != 0 && previous_epoch != message.value64)) {
+            if (!was_trusted || previous_epoch != message.value64) {
                 ClearM1Page(false);
             }
             break;
