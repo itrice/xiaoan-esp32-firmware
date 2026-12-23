@@ -26,8 +26,7 @@
 
 #define TAG "Application"
 
-Application::Application()
-    : notify_player_(audio_service_), background_music_(audio_service_) {
+Application::Application() : notify_player_(audio_service_), background_music_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
 #if CONFIG_USE_DEVICE_AEC && CONFIG_USE_SERVER_AEC
@@ -292,7 +291,8 @@ void Application::Run() {
                                  mode == kListeningModeAutoStop ? "auto" : "realtime");
                         SetListeningMode(mode);
                     } else if (SetDeviceState(kDeviceStateConnecting)) {
-                        ESP_LOGI(TAG, "Startup greeting finished; opening automatic listening mode=%s",
+                        ESP_LOGI(TAG,
+                                 "Startup greeting finished; opening automatic listening mode=%s",
                                  mode == kListeningModeAutoStop ? "auto" : "realtime");
                         Schedule([this, mode]() { ContinueOpenAudioChannel(mode); });
                     }
@@ -450,6 +450,11 @@ void Application::HandleActivationDoneEvent() {
     SystemInfo::PrintHeapStats();
     SetDeviceState(kDeviceStateIdle);
 
+#if CONFIG_STUDY_M1_CORE
+    if (ota_->GetCacheEpoch() > 0) {
+        StudyController::GetInstance().ApplyM1CacheEpoch(ota_->GetCacheEpoch());
+    }
+#endif
     has_server_time_ = ota_->HasServerTime();
 
     // Protocol start may have already raised MAIN_EVENT_ERROR. Do not replace
@@ -494,8 +499,7 @@ void Application::HandleActivationDoneEvent() {
             };
             constexpr size_t kStartupGreetingCount =
                 sizeof(kStartupGreetings) / sizeof(kStartupGreetings[0]);
-            audio_service_.PlaySound(
-                kStartupGreetings[esp_random() % kStartupGreetingCount]);
+            audio_service_.PlaySound(kStartupGreetings[esp_random() % kStartupGreetingCount]);
         });
     }
 }

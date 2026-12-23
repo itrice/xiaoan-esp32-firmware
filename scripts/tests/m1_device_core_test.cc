@@ -2,9 +2,46 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace {
+
+class MemoryBlobStore final : public study_m1::BlobStore {
+public:
+    study_m1::BlobReadResult Read(std::string_view key, std::string* value) override {
+        if (fail_reads) {
+            return study_m1::BlobReadResult::kError;
+        }
+        const auto it = values.find(std::string(key));
+        if (it == values.end()) {
+            return study_m1::BlobReadResult::kNotFound;
+        }
+        *value = it->second;
+        return study_m1::BlobReadResult::kFound;
+    }
+
+    bool Write(std::string_view key, std::string_view value) override {
+        if (fail_writes) {
+            return false;
+        }
+        values[std::string(key)] = std::string(value);
+        return true;
+    }
+
+    bool Erase(std::string_view key) override {
+        if (fail_writes) {
+            return false;
+        }
+        values.erase(std::string(key));
+        return true;
+    }
+
+    std::map<std::string, std::string> values;
+    bool fail_reads = false;
+    bool fail_writes = false;
+};
 
 void Check(bool condition, const char* message) {
     if (!condition) {
@@ -41,6 +78,26 @@ void TestAgentUrls() {
     Check(!IsAgentAudioUrl(origin + "/music/pomodoro/a.ogg", origin), "non-audio route");
     Check(!IsAgentAudioUrl(origin + "/device/v1/audio/../pages/page_0001?rate=normal", origin),
           "path traversal audio id");
+}
+
+void TestSha256() {
+    Check(study_m1::Sha256Hex("") ==
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "empty SHA-256");
+    Check(study_m1::Sha256Hex("abc") ==
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "abc SHA-256");
+    uint64_t timestamp = 0;
+    Check(
+        study_m1::ParseUtcIso8601("2026-12-18T00:00:00Z", &timestamp) && timestamp == 1797552000ULL,
+        "UTC timestamp without milliseconds");
+    Check(study_m1::ParseUtcIso8601("2026-12-18T00:00:00.000Z", &timestamp) &&
+              timestamp == 1797552000ULL,
+          "UTC timestamp with milliseconds");
+    Check(!study_m1::ParseUtcIso8601("2026-02-30T00:00:00Z", &timestamp),
+          "invalid calendar date rejected");
+    Check(!study_m1::ParseUtcIso8601("2026-12-18T00:00:00+08:00", &timestamp),
+          "non-UTC timestamp rejected");
 }
 
 void TestPageClassification() {
@@ -160,13 +217,175 @@ void TestEventQueue() {
           "payload size bounded");
 }
 
+void TestPersistentEventQueue() {
+    MemoryBlobStore store;
+    std::string first_id;
+    std::string second_id;
+    std::string error;
+    {
+        study_m1::DeviceEventQueue queue(2);
+        Check(queue.AttachStore(&store, &error), "attach persistent event store");
+        Check(queue.Add("request_audio_replay", "{\"source\":\"key\"}", &first_id, &error),
+              "persist first event");
+        Check(queue.Add("resume_session", "{\"source\":\"reconnect\",\"session_id\":\"ses_0001\"}",
+                        &second_id, &error),
+              "persist second event");
+        Check(store.values.count("events") == 1, "single bounded outbox record");
+        Check(queue.Reject(first_id, true), "retryable reject keeps head");
+    }
+    {
+        study_m1::DeviceEventQueue restored(2);
+        Check(restored.AttachStore(&store, &error), "restore event queue");
+        Check(error.empty(), "restored queue record is valid");
+        std::string json;
+        std::string sent_id;
+        Check(restored.PendingCount() == 2, "restart restores pending count");
+        Check(restored.NextForSend(&json, &sent_id), "restored queue has deliverable event");
+        Check(sent_id == first_id, "restart preserves pending event id");
+        Check(json.find("\"seq\":1") != std::string::npos,
+              "restart preserves pending event sequence");
+        Check(restored.Acknowledge(first_id), "ack persisted event");
+        Check(restored.PendingCount() == 1, "ack leaves second event");
+        Check(restored.Reject(second_id, false), "terminal reject removes event");
+        Check(store.values.count("events") == 0, "empty queue removes outbox record");
+    }
+    {
+        study_m1::DeviceEventQueue after_ack(2);
+        Check(after_ack.AttachStore(&store, &error) && after_ack.PendingCount() == 0,
+              "acked events do not return after restart");
+    }
+
+    store.values["events"] = "M1EQ-corrupt";
+    {
+        study_m1::DeviceEventQueue recovered(2);
+        error.clear();
+        Check(recovered.AttachStore(&store, &error), "corrupt record still permits startup");
+        Check(recovered.PendingCount() == 0 && !error.empty(), "corrupt record discarded");
+        std::string replay_id;
+        Check(recovered.Add("request_audio_replay", "{\"source\":\"key\"}", &replay_id, &error),
+              "queue usable after corrupt record recovery");
+        Check(store.values.count("events") == 1, "replacement record persisted");
+    }
+
+    store.values.erase("events");
+    store.fail_writes = true;
+    {
+        study_m1::DeviceEventQueue queue(1);
+        Check(queue.AttachStore(&store, &error), "attach store while writes fail");
+        error.clear();
+        Check(!queue.Add("request_audio_replay", "{\"source\":\"key\"}", nullptr, &error),
+              "failed persistence rejects new event");
+        Check(queue.PendingCount() == 0 && error == "persistent event store unavailable",
+              "failed persistence rolls back memory");
+    }
+
+    store.fail_writes = false;
+    store.values.erase("events");
+    {
+        study_m1::DeviceEventQueue queue(1);
+        Check(queue.AttachStore(&store, &error), "attach store for ack rollback");
+        std::string id;
+        Check(queue.Add("request_audio_replay", "{\"source\":\"key\"}", &id, &error),
+              "persist event before ack");
+        store.fail_writes = true;
+        Check(!queue.Acknowledge(id), "failed ack persistence is reported");
+        Check(queue.PendingCount() == 1, "failed ack keeps event in memory");
+        Check(!queue.Reject(id, false), "failed terminal reject persistence is reported");
+        Check(queue.PendingCount() == 1, "failed terminal reject keeps event in memory");
+        store.fail_writes = false;
+    }
+}
+
+void TestPersistentPageCache() {
+    using study_m1::PageCacheLoadResult;
+    MemoryBlobStore store;
+    study_m1::DevicePageCache cache;
+    std::string error;
+    Check(cache.AttachStore(&store, &error), "attach page cache");
+    std::vector<uint8_t> frame(study_m1::kPageBytes, 0x5a);
+    frame[17] = 0xa5;
+    Check(cache.Store("page_0001", "math_question", "\"v1\"", "eink-learning-v3", frame.data(),
+                      frame.size(), 1797638400ULL, 7, &error),
+          "persist reviewed question page");
+    Check(!cache.Store("page_0001", "dictation_complete", "\"v1\"", "eink-learning-v3",
+                       frame.data(), frame.size(), 1797638400ULL, 7, &error),
+          "reject answer page cache");
+    Check(!cache.Store("page_0001", "math_retry", "\"v1\"", "eink-learning-v3", frame.data(),
+                       frame.size(), 1797638400ULL, 7, &error),
+          "reject revealed answer page cache");
+    Check(!cache.Store("page_0001", "math_question", "\"v1\"", "eink-learning-v4", frame.data(),
+                       frame.size(), 1797638400ULL, 7, &error),
+          "reject unsupported layout on store");
+
+    std::vector<uint8_t> loaded(study_m1::kPageBytes, 0);
+    study_m1::PageCacheMetadata metadata;
+    Check(cache.Load("page_0001", "eink-learning-v3", 7, 1797552000ULL, loaded.data(), &metadata,
+                     &error) == PageCacheLoadResult::kHit,
+          "load verified page cache");
+    Check(loaded == frame && metadata.page_id == "page_0001" && metadata.cache_epoch == 7 &&
+              metadata.sha256.size() == 64,
+          "cache restores exact frame and metadata");
+    Check(cache.Load("page_0002", "eink-learning-v3", 7, 1797552000ULL, loaded.data(), nullptr,
+                     &error) == PageCacheLoadResult::kMiss,
+          "different page never reuses cached frame");
+    Check(store.values.count("page") == 1, "page-specific miss preserves cached page");
+
+    Check(cache.Load("page_0001", "eink-learning-v3", 7, 1797638400ULL, loaded.data(), nullptr,
+                     &error) == PageCacheLoadResult::kExpired,
+          "expired page is rejected");
+    Check(store.values.count("page") == 0, "expired page is deleted");
+    Check(cache.Store("page_0001", "dictation_prompt", "\"v1\"", "eink-learning-v3", frame.data(),
+                      frame.size(), 1797638400ULL, 7, &error),
+          "persist prompt page again");
+    Check(cache.Load("page_0001", "eink-learning-v3", 8, 1797552000ULL, loaded.data(), nullptr,
+                     &error) == PageCacheLoadResult::kEpochChanged,
+          "cache epoch change invalidates page");
+    Check(store.values.count("page") == 0, "epoch change deletes page");
+
+    Check(cache.Store("page_0001", "math_hint", "\"v2\"", "eink-learning-v3", frame.data(),
+                      frame.size(), 1797638400ULL, 8, &error),
+          "persist hint page");
+    Check(cache.Load("page_0001", "eink-learning-v4", 8, 1797552000ULL, loaded.data(), nullptr,
+                     &error) == PageCacheLoadResult::kLayoutUnsupported,
+          "unknown layout is rejected");
+
+    Check(cache.Store("page_0001", "math_question", "\"v3\"", "eink-learning-v3", frame.data(),
+                      frame.size(), 1797638400ULL, 8, &error),
+          "persist page for corruption check");
+    std::string damaged = store.values["page"];
+    damaged[damaged.size() - 20] ^= 0x01;
+    store.values["page"] = damaged;
+    Check(cache.Load("page_0001", "eink-learning-v3", 8, 1797552000ULL, loaded.data(), nullptr,
+                     &error) == PageCacheLoadResult::kCorrupt,
+          "frame corruption is detected");
+    Check(store.values.count("page") == 0, "corrupt cache is deleted");
+
+    Check(cache.Store("page_0001", "math_question", "\"v4\"", "eink-learning-v3", frame.data(),
+                      frame.size(), 1797638400ULL, 8, &error),
+          "persist page for untrusted clock check");
+    Check(cache.Load("page_0001", "eink-learning-v3", 8, 100, loaded.data(), nullptr, &error) ==
+              PageCacheLoadResult::kExpired,
+          "untrusted device clock cannot unlock offline cache");
+
+    uint64_t epoch = 0;
+    Check(study_m1::SavePersistedCacheEpoch(&store, 12, &error) &&
+              study_m1::LoadPersistedCacheEpoch(&store, &epoch, &error) && epoch == 12,
+          "cache epoch persists independently");
+    Check(study_m1::ClearPersistedCacheEpoch(&store), "cache epoch clears");
+    Check(study_m1::LoadPersistedCacheEpoch(&store, &epoch, &error) && epoch == 0,
+          "cleared cache epoch resets to unknown");
+}
+
 }  // namespace
 
 int main() {
     TestOpaqueId();
     TestAgentUrls();
+    TestSha256();
     TestPageClassification();
     TestEventQueue();
+    TestPersistentEventQueue();
+    TestPersistentPageCache();
     std::cout << "m1_device_core host tests passed\n";
     return 0;
 }

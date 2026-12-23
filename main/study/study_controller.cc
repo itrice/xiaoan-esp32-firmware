@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <utility>
 
 #include "application.h"
@@ -37,9 +38,14 @@ constexpr int kDictationMaxItems = 25;
 constexpr char kHomePageUrl[] = "/api/eink/dashboard";
 constexpr char kVocabPagePrefix[] = "/api/eink/vocab/page";
 
-bool AllowsPartialRefresh(const std::string& url) {
-    return url.rfind(kVocabPagePrefix, 0) == 0;
+bool AllowsPartialRefresh(const std::string& url) { return url.rfind(kVocabPagePrefix, 0) == 0; }
+
+#if CONFIG_STUDY_M1_CORE
+uint64_t CurrentUnixTimeSeconds() {
+    const std::time_t now = std::time(nullptr);
+    return now > 0 ? static_cast<uint64_t>(now) : 0;
 }
+#endif
 
 }  // namespace
 
@@ -71,6 +77,35 @@ void StudyController::Initialize(StudyPageSink* sink) {
         sink_ = nullptr;
         return;
     }
+
+#if CONFIG_STUDY_M1_CORE
+    std::string persistence_error;
+    m1_store_ =
+        study_m1::CreateEspNvsPartitionBlobStore("study_data", "study_m1", &persistence_error);
+    if (m1_store_ == nullptr) {
+        ESP_LOGW(TAG, "M1 persistent storage unavailable: %s", persistence_error.c_str());
+    } else {
+        persistence_error.clear();
+        if (!m1_events_.AttachStore(m1_store_.get(), &persistence_error)) {
+            ESP_LOGW(TAG, "M1 event outbox restore failed: %s", persistence_error.c_str());
+        }
+        persistence_error.clear();
+        if (!m1_page_cache_.AttachStore(m1_store_.get(), &persistence_error)) {
+            ESP_LOGW(TAG, "M1 page cache restore failed: %s", persistence_error.c_str());
+        }
+        uint64_t epoch = 0;
+        persistence_error.clear();
+        if (!study_m1::LoadPersistedCacheEpoch(m1_store_.get(), &epoch, &persistence_error)) {
+            ESP_LOGW(TAG, "M1 cache epoch restore failed: %s", persistence_error.c_str());
+        } else {
+            m1_cache_epoch_ = epoch;
+            m1_cache_trusted_ = epoch > 0;
+            if (!persistence_error.empty()) {
+                ESP_LOGW(TAG, "%s", persistence_error.c_str());
+            }
+        }
+    }
+#endif
 
     if (xTaskCreate(WorkerEntry, "study", kWorkerStack, this, 3, &worker_) != pdPASS) {
         ESP_LOGE(TAG, "cannot start the study worker");
@@ -115,8 +150,7 @@ void StudyController::EnsureM1Pairing() {
     if (m1_pairing_task_ != nullptr) {
         return;
     }
-    if (xTaskCreate(M1PairingTaskEntry, "m1_pair", 8192, this, 2, &m1_pairing_task_) !=
-        pdPASS) {
+    if (xTaskCreate(M1PairingTaskEntry, "m1_pair", 8192, this, 2, &m1_pairing_task_) != pdPASS) {
         ESP_LOGE(TAG, "cannot start M1 pairing task");
         m1_pairing_task_ = nullptr;
     }
@@ -127,11 +161,9 @@ void StudyController::EnsureM1Pairing() {
 void StudyController::M1PairingTaskEntry(void* arg) {
     auto* controller = static_cast<StudyController*>(arg);
     const uint32_t frame_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-    uint8_t* frame = static_cast<uint8_t*>(
-        heap_caps_malloc(StudyClient::kPageBytes, frame_caps));
+    uint8_t* frame = static_cast<uint8_t*>(heap_caps_malloc(StudyClient::kPageBytes, frame_caps));
     if (frame == nullptr) {
-        frame = static_cast<uint8_t*>(
-            heap_caps_malloc(StudyClient::kPageBytes, MALLOC_CAP_8BIT));
+        frame = static_cast<uint8_t*>(heap_caps_malloc(StudyClient::kPageBytes, MALLOC_CAP_8BIT));
     }
     if (frame == nullptr) {
         ESP_LOGE(TAG, "no memory for pairing page");
@@ -172,8 +204,8 @@ void StudyController::M1PairingTaskEntry(void* arg) {
         for (int attempt = 0; attempt < 300 && !recreate; ++attempt) {
             std::string device_id;
             std::string device_token;
-            const int polled = StudyClient::GetInstance().PollM1PairingClaim(
-                claim, device_id, device_token, error);
+            const int polled = StudyClient::GetInstance().PollM1PairingClaim(claim, device_id,
+                                                                             device_token, error);
             if (polled == 0) {
                 vTaskDelay(pdMS_TO_TICKS(2 * 1000));
                 continue;
@@ -220,8 +252,9 @@ void StudyController::RegisterMcpTools() {
                    });
     server.AddTool(
         "self.study.play_dictation_audio", "Play dictation audio for the current session.",
-        PropertyList({Property("audio_id", kPropertyTypeString).SetMaxLength(128),
-                      Property("rate", kPropertyTypeString, std::string("normal")).SetMaxLength(8)}),
+        PropertyList(
+            {Property("audio_id", kPropertyTypeString).SetMaxLength(128),
+             Property("rate", kPropertyTypeString, std::string("normal")).SetMaxLength(8)}),
         [](const PropertyList& properties) -> ToolResult {
             const std::string audio_id = properties["audio_id"].value<std::string>();
             const std::string rate = properties["rate"].value<std::string>();
@@ -372,11 +405,9 @@ void StudyController::RegisterMcpTools() {
                    });
 
     server.AddTool(
-        "self.music.next",
-        "Switch the pomodoro background loop to the backend-selected Ogg URL.",
-        PropertyList(
-            {Property("url", kPropertyTypeString).SetMaxLength(512),
-             Property("title", kPropertyTypeString, std::string{}).SetMaxLength(64)}),
+        "self.music.next", "Switch the pomodoro background loop to the backend-selected Ogg URL.",
+        PropertyList({Property("url", kPropertyTypeString).SetMaxLength(512),
+                      Property("title", kPropertyTypeString, std::string{}).SetMaxLength(64)}),
         [](const PropertyList& properties) -> ToolResult {
             const std::string url = properties["url"].value<std::string>();
             const std::string title = properties["title"].value<std::string>();
@@ -429,8 +460,7 @@ void StudyController::ToggleAnswer() { Enqueue(Command::kToggleAnswer); }
 
 void StudyController::PlayCurrentAudio() { Enqueue(Command::kPlayAudio); }
 
-void StudyController::StartPomodoro(int minutes, std::string music_url,
-                                    std::string music_title) {
+void StudyController::StartPomodoro(int minutes, std::string music_url, std::string music_title) {
     {
         std::lock_guard<std::mutex> guard(mutex_);
         pending_music_url_ = std::move(music_url);
@@ -575,7 +605,99 @@ void StudyController::EnsureM1ResumeQueued() {
     }
 }
 
-void StudyController::ClearM1Page() {
+bool StudyController::LoadM1CachedPage(const std::string& page_id,
+                                       M1PageResponseMetadata* metadata) {
+    if (!m1_cache_trusted_ || m1_cache_epoch_ == 0 || frame_ == nullptr) {
+        return false;
+    }
+    study_m1::PageCacheMetadata cached;
+    std::string error;
+    const auto result =
+        m1_page_cache_.Load(page_id, study_m1::kLearningPageLayoutVersion, m1_cache_epoch_,
+                            CurrentUnixTimeSeconds(), frame_, &cached, &error);
+    if (result != study_m1::PageCacheLoadResult::kHit) {
+        if (result != study_m1::PageCacheLoadResult::kMiss) {
+            ESP_LOGW(TAG, "M1 page cache rejected: %s", error.c_str());
+        }
+        return false;
+    }
+    if (metadata != nullptr) {
+        metadata->etag = cached.etag;
+        metadata->layout_version = cached.layout_version;
+        metadata->page_type = cached.page_type;
+        metadata->expires_at = cached.expires_at;
+        metadata->cache_epoch = cached.cache_epoch;
+    }
+    return true;
+}
+
+bool StudyController::EstablishM1CacheEpoch(uint64_t cache_epoch) {
+    if (cache_epoch == 0) {
+        m1_cache_trusted_ = false;
+        return false;
+    }
+    const bool epoch_changed = m1_cache_epoch_ != cache_epoch;
+    if (!epoch_changed && m1_cache_trusted_) {
+        return true;
+    }
+    if (!m1_page_cache_.Clear()) {
+        ESP_LOGW(TAG, "M1 page cache could not be cleared for cache epoch");
+        m1_cache_trusted_ = false;
+        return false;
+    }
+    if (!m1_events_.Clear()) {
+        ESP_LOGW(TAG, "M1 event outbox could not be cleared for cache epoch");
+        m1_cache_trusted_ = false;
+        return false;
+    }
+    if (m1_store_ != nullptr) {
+        std::string epoch_error;
+        if (!study_m1::SavePersistedCacheEpoch(m1_store_.get(), cache_epoch, &epoch_error)) {
+            ESP_LOGW(TAG, "M1 cache epoch could not be saved: %s", epoch_error.c_str());
+            m1_cache_trusted_ = false;
+            return false;
+        }
+    }
+    m1_cache_epoch_ = cache_epoch;
+    m1_cache_trusted_ = true;
+    return true;
+}
+
+void StudyController::ClearM1Authorization() {
+    Settings settings("study_m1", true);
+    settings.EraseKey("device_id");
+    settings.EraseKey("device_token");
+
+    if (!m1_events_.Clear()) {
+        ESP_LOGW(TAG, "M1 event outbox could not be cleared");
+    }
+    if (!m1_page_cache_.Clear()) {
+        ESP_LOGW(TAG, "M1 page cache could not be cleared");
+    }
+    if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
+        ESP_LOGW(TAG, "M1 cache epoch could not be cleared");
+    }
+    m1_cache_epoch_ = 0;
+    m1_cache_trusted_ = false;
+    m1_key_enabled_.store(false);
+    m1_key_dictation_.store(false);
+    m1_key_phase_.store(M1KeyPhase::kIdle);
+    m1_connection_attached_.store(false);
+    study_mode_active_ = false;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        m1_backend_session_id_.clear();
+    }
+    m1_home_etag_.clear();
+    ClearM1Page(false);
+    EnsureM1Pairing();
+}
+
+void StudyController::ClearM1Page(bool clear_cache) {
+    if (clear_cache && !m1_page_cache_.Clear()) {
+        ESP_LOGW(TAG, "M1 page cache could not be cleared");
+        m1_cache_trusted_ = false;
+    }
     m1_page_id_.clear();
     m1_page_etag_.clear();
     if (frame_ != nullptr) {
@@ -681,6 +803,21 @@ void StudyController::EnqueueText(Command command, const std::string& text, int 
         ESP_LOGW(TAG, "command queue full, dropping %d", static_cast<int>(command));
     }
 }
+
+#if CONFIG_STUDY_M1_CORE
+void StudyController::ApplyM1CacheEpoch(uint64_t cache_epoch) {
+    if (cache_epoch == 0 || commands_ == nullptr) {
+        return;
+    }
+    CommandMessage message;
+    message.command = Command::kM1ApplyCacheEpoch;
+    message.value64 = cache_epoch;
+    if (xQueueSend(commands_, &message, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "command queue full, dropping %d",
+                 static_cast<int>(Command::kM1ApplyCacheEpoch));
+    }
+}
+#endif
 
 void StudyController::WorkerEntry(void* arg) { static_cast<StudyController*>(arg)->WorkerLoop(); }
 
@@ -1032,11 +1169,27 @@ void StudyController::Handle(CommandMessage& message) {
         }
 
 #if CONFIG_STUDY_M1_CORE
+        case Command::kM1ApplyCacheEpoch: {
+            const uint64_t previous_epoch = m1_cache_epoch_;
+            const bool was_trusted = m1_cache_trusted_;
+            if (!EstablishM1CacheEpoch(message.value64)) {
+                ClearM1Page(false);
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus("storage error");
+                }
+                break;
+            }
+            if (!was_trusted || (previous_epoch != 0 && previous_epoch != message.value64)) {
+                ClearM1Page(false);
+            }
+            break;
+        }
+
         case Command::kM1ShowHome: {
             std::string response_etag;
             std::string error;
-            const int result = StudyClient::GetInstance().FetchM1Home(
-                m1_home_etag_, frame_, response_etag, error);
+            const int result =
+                StudyClient::GetInstance().FetchM1Home(m1_home_etag_, frame_, response_etag, error);
             if (result == 1) {
                 if (sink_ != nullptr) {
                     sink_->ShowPage(frame_, false);
@@ -1044,9 +1197,18 @@ void StudyController::Handle(CommandMessage& message) {
                 m1_home_etag_ = response_etag;
                 m1_page_id_.clear();
                 m1_page_etag_.clear();
+                if (!m1_page_cache_.Clear()) {
+                    ESP_LOGW(TAG, "M1 page cache could not be cleared");
+                    m1_cache_trusted_ = false;
+                }
                 ESP_LOGI(TAG, "M1 home dashboard shown");
             } else if (result == 0) {
                 ESP_LOGI(TAG, "M1 home dashboard unchanged");
+            } else if (result == -4) {
+                ClearM1Authorization();
+                if (sink_ != nullptr) {
+                    sink_->ShowStatus("device auth error");
+                }
             } else {
                 ESP_LOGW(TAG, "M1 home dashboard unavailable: %s", error.c_str());
             }
@@ -1055,44 +1217,162 @@ void StudyController::Handle(CommandMessage& message) {
 
         case Command::kM1ShowPage: {
             const std::string page_id(message.text);
-            const bool same_page = page_id == m1_page_id_;
-            std::string response_etag;
-            std::string error;
-            int result = StudyClient::GetInstance().FetchM1Page(
-                page_id, same_page ? m1_page_etag_ : "", frame_, response_etag, error);
-            if (result == 0 && !same_page) {
-                result = StudyClient::GetInstance().FetchM1Page(page_id, "", frame_, response_etag,
-                                                                error);
+            const bool same_ram_page = page_id == m1_page_id_ && !m1_page_etag_.empty();
+            M1PageResponseMetadata local_metadata;
+            const bool cached_before = LoadM1CachedPage(page_id, &local_metadata);
+            bool have_local_frame = cached_before;
+            if (!have_local_frame && same_ram_page) {
+                local_metadata.etag = m1_page_etag_;
+                have_local_frame = true;
             }
+            const std::string conditional_etag =
+                have_local_frame ? local_metadata.etag : std::string();
+            M1PageResponseMetadata response_metadata;
+            std::string error;
+            const int result = StudyClient::GetInstance().FetchM1Page(
+                page_id, conditional_etag, frame_, response_metadata, error);
             if (result == 1) {
-                if (sink_ != nullptr && !sink_->ShowPage(frame_, message.value != 0)) {
+                const uint64_t now = CurrentUnixTimeSeconds();
+                const bool expiration_invalid =
+                    response_metadata.expires_at < study_m1::kMinimumTrustedUnixTime ||
+                    (now >= study_m1::kMinimumTrustedUnixTime &&
+                     now >= response_metadata.expires_at);
+                if (expiration_invalid) {
+                    ESP_LOGW(TAG, "M1 page metadata expired");
+                    ClearM1Page(true);
+                    if (sink_ != nullptr) {
+                        sink_->ShowStatus("page expired");
+                    }
+                    break;
+                }
+
+                if (!EstablishM1CacheEpoch(response_metadata.cache_epoch)) {
+                    ClearM1Page(false);
+                    if (sink_ != nullptr) {
+                        sink_->ShowStatus("storage error");
+                    }
+                    break;
+                }
+
+                bool persist_ok = false;
+                if (study_m1::IsCacheablePageType(response_metadata.page_type)) {
+                    if (now >= study_m1::kMinimumTrustedUnixTime &&
+                        response_metadata.expires_at > now) {
+                        std::string cache_error;
+                        persist_ok = m1_page_cache_.Store(
+                            page_id, response_metadata.page_type, response_metadata.etag,
+                            response_metadata.layout_version, frame_, StudyClient::kPageBytes,
+                            response_metadata.expires_at, response_metadata.cache_epoch,
+                            &cache_error);
+                        if (!persist_ok) {
+                            ESP_LOGW(TAG, "M1 page cache could not be saved: %s",
+                                     cache_error.c_str());
+                        }
+                    }
+                    if (!persist_ok && !m1_page_cache_.Clear()) {
+                        ESP_LOGW(TAG, "M1 stale page cache could not be cleared");
+                        m1_cache_trusted_ = false;
+                    }
+                } else if (!m1_page_cache_.Clear()) {
+                    ESP_LOGW(TAG, "M1 answer page cache could not be cleared");
+                    m1_cache_trusted_ = false;
+                }
+
+                bool displayed = true;
+                if (sink_ != nullptr) {
+                    displayed = sink_->ShowPage(frame_, message.value != 0);
+                }
+                if (!displayed) {
                     ESP_LOGE(TAG, "M1 page could not be queued for display");
                 } else {
                     m1_page_id_ = page_id;
-                    m1_page_etag_ = response_etag;
+                    m1_page_etag_ = response_metadata.etag;
+                    m1_home_etag_.clear();
+                    ESP_LOGI(TAG, "M1 page shown: %s", page_id.c_str());
                 }
             } else if (result == 0) {
-                ESP_LOGI(TAG, "M1 page unchanged");
+                if (!m1_cache_trusted_ || response_metadata.cache_epoch != m1_cache_epoch_) {
+                    ESP_LOGW(TAG, "M1 304 cache epoch changed");
+                    ClearM1Page(true);
+                    if (sink_ != nullptr) {
+                        sink_->ShowStatus("cache changed");
+                    }
+                    break;
+                }
+                const uint64_t now = CurrentUnixTimeSeconds();
+                if (response_metadata.expires_at < study_m1::kMinimumTrustedUnixTime ||
+                    (now >= study_m1::kMinimumTrustedUnixTime &&
+                     now >= response_metadata.expires_at)) {
+                    ESP_LOGW(TAG, "M1 cached page metadata expired");
+                    ClearM1Page(true);
+                    if (sink_ != nullptr) {
+                        sink_->ShowStatus("page expired");
+                    }
+                    break;
+                }
+                const bool metadata_matches =
+                    have_local_frame && response_metadata.etag == local_metadata.etag &&
+                    (!cached_before ||
+                     (response_metadata.page_type == local_metadata.page_type &&
+                      response_metadata.layout_version == local_metadata.layout_version &&
+                      response_metadata.expires_at == local_metadata.expires_at &&
+                      response_metadata.cache_epoch == local_metadata.cache_epoch));
+                if (!metadata_matches) {
+                    ESP_LOGW(TAG, "M1 304 metadata did not match the verified local page");
+                    ClearM1Page(true);
+                    if (sink_ != nullptr) {
+                        sink_->ShowStatus("page error");
+                    }
+                    break;
+                }
+                if (sink_ != nullptr && !sink_->ShowPage(frame_, message.value != 0)) {
+                    ESP_LOGE(TAG, "M1 cached page could not be queued for display");
+                } else {
+                    m1_page_id_ = page_id;
+                    m1_page_etag_ = response_metadata.etag;
+                    m1_home_etag_.clear();
+                    ESP_LOGI(TAG, "M1 page restored from verified cache: %s", page_id.c_str());
+                }
             } else if (result == -2 || result == -3) {
                 // Stale or expired content must never remain on the panel: it
                 // may already show the previous task or an answer snapshot.
-                ClearM1Page();
+                ClearM1Page(true);
                 if (sink_ != nullptr) {
                     sink_->ShowStatus(result == -2 ? "page stale" : "page expired");
                 }
             } else if (result == -4) {
-                ClearM1Page();
+                ClearM1Authorization();
                 if (sink_ != nullptr) {
                     sink_->ShowStatus("device auth error");
                 }
             } else if (result == -5) {
-                ESP_LOGW(TAG, "M1 page service unavailable");
-                if (sink_ != nullptr) {
-                    sink_->ShowStatus("page unavailable");
+                M1PageResponseMetadata offline_metadata;
+                if (LoadM1CachedPage(page_id, &offline_metadata)) {
+                    bool displayed = true;
+                    if (sink_ != nullptr) {
+                        displayed = sink_->ShowPage(frame_, message.value != 0);
+                    }
+                    if (displayed) {
+                        m1_page_id_ = page_id;
+                        m1_page_etag_ = offline_metadata.etag;
+                        m1_home_etag_.clear();
+                        if (sink_ != nullptr) {
+                            sink_->ShowStatus("offline");
+                        }
+                        ESP_LOGI(TAG, "M1 page served from offline cache: %s", page_id.c_str());
+                    } else {
+                        ESP_LOGE(TAG, "M1 offline cached page could not be queued");
+                    }
+                } else {
+                    ClearM1Page(false);
+                    if (sink_ != nullptr) {
+                        sink_->ShowStatus("page unavailable");
+                    }
+                    ESP_LOGW(TAG, "M1 page service unavailable without verified cache");
                 }
             } else {
                 ESP_LOGE(TAG, "M1 page failed: %s", error.c_str());
-                ClearM1Page();
+                ClearM1Page(true);
                 if (sink_ != nullptr) {
                     sink_->ShowStatus("page error");
                 }
@@ -1207,8 +1487,7 @@ void StudyController::LoadCurrentPage() {
     std::string error;
     std::string response_etag;
     const std::string page_url = item.UrlFor(mode);
-    int result =
-        StudyClient::GetInstance().FetchPage(page_url, etag, frame_, response_etag, error);
+    int result = StudyClient::GetInstance().FetchPage(page_url, etag, frame_, response_etag, error);
 
     // A 304 only helps when the frame on the panel is still the same page.
     if (result == 0 && !same_page) {
