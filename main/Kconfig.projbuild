@@ -713,6 +713,27 @@ choice BOARD_TYPE
         depends on IDF_TARGET_ESP32S3
 endchoice
 
+config STUDY_M1_CORE
+    bool "Restrict the study terminal to the authenticated M1 Agent contract"
+    depends on BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
+    default n
+    help
+        Build the 7.5 inch simplex e-paper study board as a thin M1 terminal.
+        Only opaque page and audio identifiers, the four M1 device MCP tools,
+        idempotent device.event messages, and the configured Agent origin are
+        enabled. Legacy queue, answer and arbitrary URL tools are excluded.
+        Device credentials are provisioned into NVS namespace "study_m1":
+        agent_origin, device_id and device_token.
+
+config STUDY_M1_AGENT_ORIGIN
+    string "Build-time M1 Agent origin"
+    depends on STUDY_M1_CORE
+    default ""
+    help
+        Authoritative Agent origin compiled into the M1 firmware, for example
+        http://192.168.1.66:18000. When set, older dev origins saved in NVS are
+        migrated to this value while device credentials are preserved.
+
 config RESPEAKER_I2S_EXTERNAL_CLOCK_48K
     bool "ReSpeaker: XMOS supplies 48 kHz I2S clocks"
     depends on BOARD_TYPE_SEEED_XIAO_ESP32S3_RESPEAKER_XVF3800
@@ -1055,6 +1076,25 @@ config CUSTOM_WAKE_WORD
     depends on USE_CUSTOM_WAKE_WORD
     help
         Custom Wake Word, use pinyin for Chinese, separated by spaces
+
+config WAKE_WORD_DISPLAY_NAME
+    string "Wake word display name for the startup hint"
+    default ""
+    help
+        Human-readable wake phrase shown in the startup hint. When empty, the
+        hint falls back to the words parsed from the model metadata, which for
+        recent WakeNet models is an internal identifier. scripts/build.py sets
+        this from the selected model or from --wake-word-display-name.
+
+config WAKE_WORD_MODEL_ID
+    string "Wake word model id for the startup hint"
+    default ""
+    help
+        Id of the wake-word model the display name belongs to. The startup
+        hint shows the configured phrase only while this model is the one
+        loaded from the assets package — a replacement package can ship a
+        different model. scripts/build.py sets this together with
+        WAKE_WORD_DISPLAY_NAME.
 
 config CUSTOM_WAKE_WORD_DISPLAY
     string "Custom Wake Word Display"

@@ -6,13 +6,22 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
+#if CONFIG_STUDY_M1_CORE
+#include <atomic>
+#endif
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "study_client.h"
 #include "study_page_sink.h"
+
+struct cJSON;
+#if CONFIG_STUDY_M1_CORE
+#include "m1_device_core.h"
+#endif
 
 /**
  * Study session state: which item is on screen, whether the answer page is
@@ -35,7 +44,7 @@ public:
     void Prev();
     void ToggleAnswer();
     void PlayCurrentAudio();
-    void StartPomodoro(int minutes);
+    void StartPomodoro(int minutes, std::string music_url = "", std::string music_title = "");
     void StopPomodoro();
 
     // Dictation session (firmware side): fetch the queue, play each word's
@@ -45,9 +54,9 @@ public:
     void RepeatDictation();
     void StopDictation();
 
-    // Server-driven study mode (xiaozhi-server study_mode.py). The server owns
-    // the session; the device only fetches pages, shows status and reports key
-    // presses. All of these are safe to call from the MCP/websocket task.
+    // Legacy non-M1 server-driven flow. Production deployment uses
+    // xiaoan-agent's deterministic M1 gateway; the device remains a thin
+    // page/status sink. All methods are safe from the MCP/websocket task.
     void ShowHome();
     void ShowPageFromServer(const std::string& url);
     void ShowStatusFromServer(const std::string& text);
@@ -59,6 +68,20 @@ public:
     void StopStudyFromServer();
     bool IsStudyModeActive() const { return study_mode_active_; }
     void ReportStudyKey(const std::string& command);
+    // Coordinates the single hardware key with the server-driven M1 session.
+    // Returns true when the press was consumed as a learning intent (or safely
+    // ignored while a non-dictation task is active).
+    bool HandleM1Key();
+#if CONFIG_STUDY_M1_CORE
+    void ApplyM1CacheEpoch(uint64_t cache_epoch);
+    void ShowM1Page(const std::string& page_id, bool allow_partial);
+    void PlayM1Audio(const std::string& audio_id);
+#endif
+    void OnM1ChannelOpened();
+    void OnM1ProtocolJson(const cJSON* root);
+    // Starts the device-initiated QR pairing flow when no device token is
+    // provisioned. Safe to call after each network connection.
+    void EnsureM1Pairing();
 
     // Human readable state for the MCP tools; never blocks on the network.
     std::string DescribeStatus();
@@ -79,11 +102,19 @@ private:
         kDictationStop,
         kStudyShowPage,
         kStudyStatusText,
+#if CONFIG_STUDY_M1_CORE
+        kM1ShowPage,
+        kM1ShowHome,
+        kM1PlayAudio,
+        kM1StatusText,
+        kM1ApplyCacheEpoch,
+#endif
     };
 
     struct CommandMessage {
         Command command = Command::kReloadQueue;
         int value = 0;
+        uint64_t value64 = 0;
         // FreeRTOS queues copy this struct byte for byte, so the payload must be
         // inline storage: an std::string member would leave the queue holding a
         // pointer into the sender's local temporary. 257 bytes covers an
@@ -96,6 +127,9 @@ private:
     static void WorkerEntry(void* arg);
     static void PomodoroTickEntry(void* arg);
     static void RetryTimerEntry(void* arg);
+#if CONFIG_STUDY_M1_CORE
+    static void M1PairingTaskEntry(void* arg);
+#endif
 
     void WorkerLoop();
     void Handle(Command command, int value);
@@ -103,9 +137,23 @@ private:
     void LoadCurrentPage();
     const StudyItem* CurrentItemLocked() const;
     void Enqueue(Command command, int value = 0);
-    void EnqueueText(Command command, const std::string& text);
+    void EnqueueText(Command command, const std::string& text, int value = 0);
     void ScheduleRetry();
     void CancelRetry();
+#if CONFIG_STUDY_M1_CORE
+    enum class M1KeyPhase : uint8_t {
+        kIdle,
+        kAwaitingResponse,
+        kPaused,
+    };
+    void SetM1KeyStateFromStatus(const std::string& status);
+    void SendNextM1Event();
+    void EnsureM1ResumeQueued();
+    bool LoadM1CachedPage(const std::string& page_id, M1PageResponseMetadata* metadata);
+    bool EstablishM1CacheEpoch(uint64_t cache_epoch);
+    void ClearM1Authorization();
+    void ClearM1Page(bool clear_cache);
+#endif
 
     StudyPageSink* sink_ = nullptr;
     QueueHandle_t commands_ = nullptr;
@@ -130,6 +178,22 @@ private:
     // conditional (If-None-Match) and a different page never reuses the ETag.
     std::string server_page_url_;
     std::string server_page_etag_;
+    std::string m1_page_id_;
+    std::string m1_page_etag_;
+    std::string m1_home_etag_;
+#if CONFIG_STUDY_M1_CORE
+    std::unique_ptr<study_m1::BlobStore> m1_store_;
+    study_m1::DeviceEventQueue m1_events_;
+    study_m1::DevicePageCache m1_page_cache_;
+    uint64_t m1_cache_epoch_ = 0;
+    bool m1_cache_trusted_ = false;
+    std::atomic<bool> m1_key_enabled_{false};
+    std::atomic<bool> m1_key_dictation_{false};
+    std::atomic<M1KeyPhase> m1_key_phase_{M1KeyPhase::kIdle};
+    std::atomic<bool> m1_connection_attached_{false};
+    std::string m1_backend_session_id_;
+    TaskHandle_t m1_pairing_task_ = nullptr;
+#endif
 
     // True while the server owns a study session. Written from the MCP task,
     // read from the button task; a plain bool is enough for a UI hint.
@@ -137,6 +201,8 @@ private:
 
     int pomodoro_remaining_s_ = 0;
     bool pomodoro_running_ = false;
+    std::string pending_music_url_;
+    std::string pending_music_title_;
 
     // Dictation session state.
     std::vector<DictationItem> dictation_;

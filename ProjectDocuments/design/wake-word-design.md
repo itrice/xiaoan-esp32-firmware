@@ -1,7 +1,9 @@
 # 唤醒词设计方案：从「你好小智」换成「你好小布」
 
-> 状态（2026-12-11）：**方案已整理，实施路线待选定**。当前固件仍使用 WakeNet
-> `wn9_nihaoxiaozhi_tts`（「你好小智」），助手人设叫「小布」。
+> 状态（2026-12-17）：`study-s3-epaper75-simplex` 已按临时方案 A 使用
+> MultiNet 自定义唤醒词「你好小布」，并由服务端识别「小布，安静」后调用
+> `self.device.enter_sleep` 进入安静待命。WakeNet 定制与 microWakeWord 路线
+> 仍是后续降低内存/CPU 占用并提升唤醒稳定性的正式方案。
 > 本文把「改唤醒词」这件事的设计、取舍、落地步骤和验收标准固定下来。
 > 相关背景：`docs/study-device-stability_zh.md`（MultiNet 崩溃排查）、
 > `design/modules/device-firmware.md`（音频引擎）。
@@ -43,19 +45,26 @@
 内存数字来源：`docs/study-device-stability_zh.md` 对同一块 `study-tft-18`
 的实测（MultiNet 时 `minimal sram` 7,784 B，WakeNet 时 58,880 B）。
 
-## 4. 推荐路线（待确认）
+## 4. 当前采用路线与正式演进
 
-以下是建议的取舍，尚未最终选定；选定后更新本节与 §10。
+**当前实现（2026-12-17）：`study-s3-epaper75-simplex` 临时采用 A（MultiNet）**，
+但只承担一个本地唤醒命令「你好小布」。学习命令和「小布，安静」都不放进
+MultiNet：后者属于进行中的服务端 ASR 会话，由服务端闸门识别后调用设备
+`self.device.enter_sleep`。这样避免维护两套命令识别，也减少 MultiNet 命令表复杂度。
 
-按优先级：
+当前路线用于满足明确的“你好小布”唤醒与静音待命需求；MultiNet 的内存/CPU 代价
+没有消失。本机 `0.1.0.202612172127` 启动时 `After AFE create` 的
+`minimal sram` 为 **7,784 B**，低于正式发布的 30 KB 目标，尚不能视为长期稳定
+方案。
 
-1. **首选 C（乐鑫官方定制 WakeNet）**。这是唯一“零额外 RAM/CPU、效果最好”的
-   路线。需要商务询价与等待，报价与周期以乐鑫为准，本方案不预设价格。
-2. **免费路线选 B（microWakeWord 自训）**。先做 spike：训一个「你好小布」模型，
-   用真机录音离线验收唤醒率/误唤醒；通过再移植进固件，不通过则维持 E。
-3. **A（MultiNet）只作为临时验证**，不作为发布固件。这块板子已经因为 MultiNet
-   触发过 `Cache error` 重启。
-4. **E 是兜底**：继续用「你好小智」唤醒，助手仍自称「小布」；这是当前状态。
+正式演进优先级不变：
+
+1. **C（乐鑫官方定制 WakeNet）**：唯一“零额外 RAM/CPU、效果最好”的路线，需要
+   商务询价与等待，报价与周期以乐鑫为准。
+2. **B（microWakeWord 自训）**：免费替代路线。先训「你好小布」模型并做真机
+   唤醒率/误唤醒验收，通过后再移植。
+3. **E（现成 WakeNet「你好小智」）**：只作为没有 C/B 时的稳定兜底，和当前产品
+   要求的「你好小布」不一致，因此当前目标板没有采用。
 
 > 不做 D 作为主路线：自训 WakeNet 需要训练环境和数据，产出与库版本兼容性
 > 无法保证，投入产出比低于 C/B。
@@ -63,11 +72,15 @@
 ## 5. 方案 A 的落地步骤（临时验证用）
 
 ```sh
-python scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 \
+python scripts/build.py study-ai/study-s3-epaper75-simplex \
+  --name study-epaper-75-simplex \
   --language zh-CN --wake-word custom \
   --custom-wake-word "ni hao xiao bu" --custom-wake-word-display "你好小布"
 ```
 
+- 当前 `scripts/build_study_firmware.ps1` 与 `scripts/publish_study_firmware.ps1`
+  已为 `study-epaper-75-simplex` 默认附带上述 custom 参数；其他板仍按全局
+  `-WakeWord` 参数构建。
 - 拼音必须**小写、空格分隔**；`scripts/build.py` 的 `_wake_word_sdkconfig_options`
   会校验（`[a-z ]+`），并写入：
   - `CONFIG_USE_CUSTOM_WAKE_WORD=y`
@@ -84,8 +97,32 @@ python scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 \
   `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=8192` /
   `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072`，实测 `After AFE create` 那行。
   注意：堆调优此前**从未被真正验证**（旧结论已更正）。
-- 服务端 `wakeup_words` 必须同步改成「你好小布」，否则上报的唤醒文本不会被
-  识别为唤醒词（服务端按 `filtered_text in conn.config["wakeup_words"]` 判断）。
+- 服务端 `wakeup_words` 必须包含「你好小布」（可同时保留「你好小智」兼容其他
+  板），否则上报的唤醒文本不会被识别为唤醒词（服务端按
+  `filtered_text in conn.config["wakeup_words"]` 判断）。
+
+### 5.1 与静音待命的协作
+
+当前分工是“后端判断安静意图、设备执行、设备本地负责再唤醒”：
+
+```text
+已连接聆听：「小布，安静」
+  → 服务端 ASR → 学习闸门 _enter_sleep()
+  → 重置服务端学习会话
+  → MCP self.device.enter_sleep {}
+  → 设备关闭语音通道、停止播放、清队列，回 idle
+  → 保持 MultiNet 运行，等待「你好小布」
+
+安静待命：「你好小布」
+  → 本地 MultiNet 命中
+  → 清除 sleep_mode_ → BeginWakeWordInvoke()
+  → 重连服务端并开始聆听
+```
+
+设备没有新增“睡眠”状态机状态，只使用 `Application::sleep_mode_` 标志。这里的
+睡眠是静音待命，不是 ESP32 deep sleep；deep sleep 会停掉 AFE/MultiNet，无法
+继续本地监听。由于安静指令依赖服务端 ASR，它必须在设备仍上行音频的聆听阶段
+说；待命后则只能靠本地唤醒词恢复。
 
 ## 6. 方案 B 的落地步骤（microWakeWord）
 
@@ -121,11 +158,14 @@ python scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 \
 | 误唤醒 | 1 小时家庭背景音（电视/说话）误唤醒 ≤ 1 次 |
 | 稳定性 | 连续对话 30 分钟 + 完整一轮听写，无 `Cache error`、无看门狗重启 |
 | 服务端 | `listen/detect` 上报的文本与 `wakeup_words` 一致；关闭唤醒开场白后无多余语音 |
+| 安静待命 | 说「小布，安静」无 TTS；BOOT 不打开会话；仅「你好小布」可恢复监听并重连 |
 | 内存 | `minimal sram` 不低于 30 KB（WakeNet 参考值约 58.8 KB） |
 | CPU | 需要时开 `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS`，比较多轮对话占用 |
 
 CPU 无法只靠推理给出确切百分比；仓库里只测过 RAM。要下结论必须实测
 `vTaskGetRunTimeStats` 的对比数据。
+当前 MultiNet 临时构建的 `minimal sram=7,784 B` 尚未达到正式发布门槛；验收表
+中的 30 KB 是 B/C 正式方案的上线门槛。
 
 ## 9. 风险与注意事项
 
@@ -134,16 +174,24 @@ CPU 无法只靠推理给出确切百分比；仓库里只测过 RAM。要下结
 | 只烧 app 不烧 assets | 模型与固件不匹配，AFE 静默退回 | 烧 merged；启动日志核对 `Model 0` |
 | ota 槽位 | 设备按 otadata 启动，切槽后可能仍跑旧镜像 | 必要时两个 ota 槽都写；擦 NVS 或配网页重置 |
 | MultiNet 内存 | +45 KB 内部 RAM，Wi-Fi 收包缓冲回退 PSRAM 会崩 | 先实测 `min sram`；不达标不发布 |
+| MultiNet 稳定性 | 当前临时实现已能启动，但内部 RAM 余量低、CPU 占用高 | 连续对话/听写/待命时观察 Cache error；正式发布切 B/C |
 | 服务端唤醒词表 | 设备上报文本不在 `wakeup_words` 里，会被当成普通对话交给 LLM | 改固件同时改服务端配置 |
 | 显示文本 | `--custom-wake-word-display` 只影响上报/提示，不是声学模型 | 别把显示文本当成“换词成功” |
 | WakeNet 定制周期 | 商务流程不可控 | 先用 E/B 兜底，不阻塞发布 |
+| 安静指令链路 | 服务端只在设备上行音频时能识别「小布，安静」；静音后不连接服务端 | 静音待命期间只允许本地「你好小布」恢复，不设计服务端唤醒 |
 
 ## 10. 当前状态与下一步
 
-- 当前固件（`0.1.0.202612101515`）与本地服务端均为「你好小智」，
-  服务端 `.config.yaml` 的 `wakeup_words: ["你好小智"]`。
-- 待决定第一步：
-  - 走 A：10 分钟出验证固件，先确认“能唤醒”和 `min sram` 底数；
-  - 走 B：搭训练 + 离线验证环境，3–5 天后决定是否移植；
-  - 走 C：发起定制询价，同时维持 E。
-- 本文档随路线推进更新“决策”和“当前状态”两节，保留其余路线作为备选记录。
+- `study-s3-epaper75-simplex` 固件 `0.1.0.202612172127` 已烧录到 COM7：
+  `Model 1: mn7_cn`，唯一活动命令 `ni hao xiao bu`（显示「你好小布」）；
+  `.111` 服务端 `wakeup_words` 已包含「你好小布」，并部署了
+  「小布，安静」→ `self.device.enter_sleep` 的静音闸门。
+- 已验证：固件编译、模型资源写入、启动日志、工具注册、服务端模拟器与 `.111`
+  实时假设备 MCP 调用。**待真机确认**：实际语音唤醒率、安静待命后 BOOT 被抑制、
+  「你好小布」恢复连接，以及长时间待命/听写的内存稳定性。
+- 正式路线下一步：
+  - B：搭 microWakeWord 训练与离线验证环境，先验证中文「你好小布」；
+  - C：发起定制 WakeNet 询价；
+  - 在 B/C 落地前，当前 MultiNet 固件只作为目标板临时功能实现，不把
+    `minimal sram=7,784 B` 宣称为最终稳定版本。
+- 本文档随路线推进更新“当前采用路线”和“当前状态”两节，保留其余路线作为备选记录。

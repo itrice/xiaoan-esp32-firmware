@@ -2,7 +2,7 @@
 
 > 对应代码：`scripts/build.py`、`scripts/build_default_assets.py`、
 > `scripts/publish_study_firmware.ps1`、`scripts/flash_study_firmware.ps1`、
-> `deploy/local/`、`deploy/k3s/`、`scripts/study_logs.sh`、
+> `deploy/k3s/study-backend/`、`scripts/study_logs.sh`、
 > `scripts/study_log_server.py`。
 
 ## 1. 构建
@@ -12,8 +12,8 @@
 
 ```sh
 python3 scripts/build.py study-ai/study-s3-tft18 --name study-tft-18 \
-  --language zh-CN --wake-word nihaoxiaozhi \
-  --ota-url http://192.168.1.111:8003/xiaozhi/ota/ \
+  --language zh-CN --wake-word wn9_nihaoxiaoan_tts2 \
+  --ota-url http://192.168.1.66:18100/xiaozhi/ota/ \
   --artifacts /mnt/extend/WorkingExtend/esp32-bin
 ```
 
@@ -194,89 +194,57 @@ NVS `wifi.ota_url` 优先于编译默认值。换服务器时要在配网页清�
 | `scripts/study_logs.sh` | WSL | 跟看共享盘上的服务端/串口日志 |
 | `scripts/study_log_server.py` | WSL | 局域网只读日志网页（8090） |
 
-## 4. 本机开发服务端（WSL Docker）
+## 4. 服务端（xiaoan-agent）
 
-目录 `deploy/local/xiaozhi-server/`：
+旧 `xiaozhi-server` 的本机 Docker 与 K3s 部署已移除，不再部署或维护。
+`/xiaozhi/ota/` 与 `/xiaozhi/v1/` 只是保留的小智兼容协议路径，由
+`xiaoan-agent` 实现，不代表需要旧服务端。
 
-| 文件 | 作用 |
+| 用途 | dev 地址 |
 |---|---|
-| `docker-compose.yml` | 官方镜像 + 本机配置 + 补丁挂载 |
-| `data/.config.yaml`（不入库） | 模型、人设、唤醒词、端口、Intent |
-| `study_mode.py` / `receiveAudioHandle.py` | 学习闸门（覆盖上游同名文件） |
-| `../../k3s/.../plugins/get_homework.py` | 作业工具（与 k3s 共用源码） |
-| `tools/study_gate_sim.py` / `fake_device_test.py` | 回归测试 |
-| `systemd/mnt-extend.service` + `mount-extend.sh` | 开机挂载共享盘 |
+| OTA / WebSocket | `http://192.168.1.66:18100/xiaozhi/ota/`、`ws://192.168.1.66:18100/xiaozhi/v1/` |
+| 健康与就绪 | `http://192.168.1.66:18103/healthz`、`/readyz` |
+| 部署归属 | `xiaoan-agent` 仓库；本仓库只维护 ESP32 终端 |
 
-启动/重启：
+M1 设备只连接 Agent。Agent 再通过集群内地址访问 `xiaoan-backend`；
+设备不再直连学习后端，也不接受任意页面或音频 URL。
 
-```bash
-wsl.exe -u root -- bash -c 'cd /home/itrice/projects/SSAA/Student-Study-AI-esp32 && \
-  docker compose -f deploy/local/xiaozhi-server/docker-compose.yml up -d'
-wsl.exe -u root -- bash -c 'docker restart xiaozhi-server-local'
-```
+## 5. 旧固件兼容性
 
-局域网访问：WSL2 NAT，本机 Windows 用 `TcpRelay.exe` 把 `192.168.1.111`
-的 8000/8003 转发到 WSL IP；WSL 重启后 IP 会变、转发不会自动启动——
-这是“设备连不上但服务端正常”的最常见原因。
-
-## 5. k3s 服务端（.66）
-
-| 用途 | 地址 |
-|---|---|
-| OTA | `http://192.168.1.66:8003/xiaozhi/ota/` |
-| WebSocket | `ws://192.168.1.66:8000/xiaozhi/v1/` |
-
-配置与补丁通过 Secret/ConfigMap 挂载：
-
-- `xiaozhi-config`（`data/.config.yaml`）；
-- `xiaozhi-plugin-homework`（`get_homework.py`）；
-- `xiaozhi-study-guard`（`study_mode.py` + `receiveAudioHandle.py`）。
-
-改补丁后必须“更新 ConfigMap + 滚动重启”，只烧固件不生效。
-集群里也踩过的坑：Pod DNS、模型目录整目录挂载会遮住镜像自带文件、
-镜像源用 daocloud。
+`study-ai/study-s3-epaper75-simplex` 的 M1 构建指向 Agent。仍在
+`config.json` 中指向 `8003` 的旧板型或旧镜像未迁移，不能继续作为可部署目标；
+需要时先迁移到 `CONFIG_STUDY_M1_CORE` 和设备凭据流程，再重新发布固件。
 
 ## 6. 日志与排障
 
-统一落在共享盘 `/mnt/extend/WorkingExtend/esp32-logs`：
-
-| 文件 | 来源 |
-|---|---|
-| `xiaozhi-server.log` | 服务端 loguru，10 MB 轮转 / 30 天 |
-| `serial-capture.log` | 设备串口（Windows 上跑 `scripts/serial_capture.ps1`） |
-
-查看方式：
+串口抓取仍在共享盘 `/mnt/extend/WorkingExtend/esp32-logs/serial-capture.log`：
 
 ```bash
-./scripts/study_logs.sh          # 过滤学习/工具/错误
-./scripts/study_logs.sh -a       # 全部
-python3 scripts/study_log_server.py   # 局域网只读网页，8090 端口
+./scripts/study_logs.sh -f serial
+python3 scripts/study_log_server.py
 ```
 
-共享盘挂载：`mnt-extend.service` 在 Docker 之前用 `net.exe use Z:` +
-`drvfs` 挂载；如果 Docker 先启动，会把 `/mnt/extend` 建成空目录，
-容器日志写到本地而共享盘“停更”——此时要挂载后
-`docker compose up -d --force-recreate`（`restart` 不会重绑）。
+Agent 日志直接查看规范化 dev 命名空间：
+
+```powershell
+kubectl --kubeconfig "$HOME\.kube\xiaoan-config" -n xiaoan-dev `
+  logs deployment/xiaoan-agent -f --tail=200
+```
 
 ## 7. 健康检查
 
-```bash
-# OTA 是否可达
-curl -X POST http://192.168.1.111:8003/xiaozhi/ota/ \
-  -H 'Device-Id: 02:00:00:00:00:02' -H 'Client-Id: 11111111-2222-4333-8444-555555555555' \
-  -H 'Content-Type: application/json' -d '{"version":2}'
-
-# WebSocket 握手（应返回 101）
-curl -i http://192.168.1.111:8000/xiaozhi/v1/ \
-  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='
-
-# 学习后端
-curl http://192.168.1.66:3000/api/home/summary
+```powershell
+Invoke-RestMethod http://192.168.1.66:18103/healthz
+Invoke-RestMethod http://192.168.1.66:18103/readyz
 ```
 
-设备侧：串口搜 `Firmware`、`study controller ready, backend …`、
-`Model 0:`、`After AFE create`。
+真机串口检查：
+
+- 开机日志：`Firmware study-epaper-75-simplex/...`
+- OTA 与 WebSocket：`http://192.168.1.66:18100/...`
+- 唤醒：`Wake word detected: nihaoxiaoan`
+- 可见域：`Model 0: wn9_nihaoxiaoan_tts2`
+- Agent 就绪：`device connected`
 
 ## 8. 发布检查单
 
@@ -284,6 +252,8 @@ curl http://192.168.1.66:3000/api/home/summary
 2. 构建目标板，核对 `wake_word:`、`firmware_version:`、`sdkconfig_append`；
 3. 产物复制到共享盘，`SHA256SUMS.txt` 已刷新；
 4. 真机烧录后核对串口版本号与 `Model 0`；
-5. 验证唤醒、对话、学习入口、听写一轮、结束；
+5. 验证启动问候、唤醒、对话、学习入口、听写一轮、最后一题完成语和中途结束收尾语；
 6. 服务端日志确认闸门生效、无 `TypeError`、无超时；
-7. 记录到问题反馈的“处理记录”。
+7. 验证“开始番茄钟”→音乐循环，唤醒/播报时暂停、空闲恢复，“换一首/暂停/继续/
+   停止播放/停止番茄钟”分别调用正确工具，倒计时归零后音乐停止；
+8. 记录到问题反馈的“处理记录”。

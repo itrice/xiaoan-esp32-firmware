@@ -75,6 +75,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     if (models_ != nullptr && models_->num > 0) {
         wakenet_model_name = esp_srmodel_filter(models_, ESP_WN_PREFIX, nullptr);
         multinet_model_name = esp_srmodel_filter(models_, ESP_MN_PREFIX, nullptr);
+        wake_word_model_name_ = wakenet_model_name != nullptr ? wakenet_model_name : "";
         for (int i = 0; i < models_->num; ++i) {
             ESP_LOGI(TAG, "Model %d: %s", i, models_->model_name[i]);
         }
@@ -135,8 +136,16 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
     afe_config->ns_init = false;
     afe_config->vad_init = kUseAfeForVoiceProcessing;
+#if CONFIG_BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
+    // This breadboard has no playback-reference channel for hardware AEC.
+    // Use the strictest WebRTC VAD mode so microphone noise and post-playback
+    // room echo cannot start a new turn after a TTS reply.
+    afe_config->vad_mode = VAD_MODE_2;
+    afe_config->vad_min_noise_ms = 400;
+#else
     afe_config->vad_mode = VAD_MODE_0;
     afe_config->vad_min_noise_ms = 100;
+#endif
     if (vad_model_name != nullptr) {
         afe_config->vad_model_name = vad_model_name;
     }
@@ -263,6 +272,7 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
         static int64_t last_report_us = 0;
         static uint64_t sum_abs = 0;
         static uint64_t peak = 0;
+        static size_t clipped = 0;
         static size_t samples = 0;
         for (int16_t sample : data) {
             const uint32_t magnitude = sample < 0 ? static_cast<uint32_t>(-sample)
@@ -271,17 +281,21 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
             if (magnitude > peak) {
                 peak = magnitude;
             }
+            if (magnitude >= 30000) {
+                ++clipped;
+            }
         }
         samples += data.size();
         const int64_t now_us = esp_timer_get_time();
         if (now_us - last_report_us >= 5LL * 1000 * 1000) {
             if (samples > 0) {
-                ESP_LOGW(TAG, "mic level: avg|x|=%u peak=%u samples=%u",
+                ESP_LOGW(TAG, "mic level: avg|x|=%u peak=%u clipped=%u/%u",
                          static_cast<unsigned>(sum_abs / samples), static_cast<unsigned>(peak),
-                         static_cast<unsigned>(samples));
+                         static_cast<unsigned>(clipped), static_cast<unsigned>(samples));
             }
             sum_abs = 0;
             peak = 0;
+            clipped = 0;
             samples = 0;
             last_report_us = now_us;
         }
@@ -350,6 +364,14 @@ bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
     return custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
+}
+
+std::string AfeAudioEngine::GetWakeWordModelName() const {
+    // Expose the WakeNet id only when WakeNet is the active detector. When the
+    // model list carries a MultiNet model it takes precedence, and the startup
+    // hint must fall back to the phrases MultiNet reports instead of
+    // advertising a WakeNet phrase the device does not answer to.
+    return wake_detector_ == WakeDetector::kWakeNet ? wake_word_model_name_ : std::string{};
 }
 
 bool AfeAudioEngine::IsWakeWordDetectionEnabled() const {

@@ -13,10 +13,9 @@
 #   .\scripts\serial_capture.ps1 -Port COM7 -Minutes 20
 #   .\scripts\serial_capture.ps1 -Port COM7 -Out dist\serial-capture.log
 #
-# By default the capture lands in the shared log folder
-# (\\192.168.1.66\Extend\WorkingExtend\esp32-logs) next to the xiaozhi-server
-# log, so it can be read from any machine (scripts/study_log_server.py or
-# scripts/study_logs.sh).
+# By default the capture lands in the shared device-log folder
+# (\\192.168.1.66\Extend\WorkingExtend\esp32-logs), so it can be read from any
+# machine with scripts/study_log_server.py or scripts/study_logs.sh.
 
 param(
     [string]$Port = 'COM7',

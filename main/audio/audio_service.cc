@@ -180,7 +180,6 @@ void AudioService::Stop() {
     {
         std::lock_guard<std::mutex> lock(audio_queue_mutex_);
         ++playback_generation_;
-        input_restart_pending_.store(false);
         audio_encode_queue_.clear();
         audio_decode_queue_.clear();
         audio_playback_queue_.clear();
@@ -191,47 +190,6 @@ void AudioService::Stop() {
     if (notify_drained && callbacks_.on_playback_drained) {
         callbacks_.on_playback_drained();
     }
-}
-
-void AudioService::RequestInputRestart() {
-    if (input_restart_pending_.load() || service_stopped_.load()) {
-        return;
-    }
-    input_restart_pending_.store(true);
-    ESP_LOGW(TAG, "audio input stuck at full scale, deferring RX restart until playback is idle");
-}
-
-bool AudioService::RestartInputWhenIdle() {
-    if (!input_restart_pending_.load() || codec_ == nullptr || service_stopped_.load()) {
-        return false;
-    }
-
-    // Keep the output task from starting between the idle check and this
-    // transition. At this point no audible block is in flight.
-    std::unique_lock<std::mutex> lock(audio_queue_mutex_);
-    if (!input_restart_pending_.load() || !IsPlaybackDrainedLocked()) {
-        return false;
-    }
-    input_restart_pending_.store(false);
-
-    const bool output_was_enabled = codec_->output_enabled();
-    const bool duplex = codec_->duplex();
-
-    // Stop both directions before changing the RX hardware. On duplex codecs
-    // TX also supplies the shared clock, so restore it before enabling RX.
-    codec_->EnableInput(false);
-    if (output_was_enabled) {
-        codec_->EnableOutput(false);
-    }
-    vTaskDelay(pdMS_TO_TICKS(30));
-    if (duplex) {
-        codec_->EnableOutput(true);
-    }
-    codec_->EnableInput(true);
-    lock.unlock();
-
-    ESP_LOGW(TAG, "audio input RX restarted after playback drained");
-    return true;
 }
 
 bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples) {
@@ -270,29 +228,73 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     last_input_time_ = std::chrono::steady_clock::now();
     debug_statistics_.input_count++;
 
-    // A breadboard I2S microphone can latch into a full-scale (0xFFFF) output
-    // after a power or clock transition. Wake word detection then silently stops
-    // working until the RX channel is restarted, which is what used to happen
-    // when the device sat idle for a while. Bounce the channel on a stuck stream.
     if (!data.empty()) {
         uint64_t magnitude_sum = 0;
+        uint32_t clipped_samples = 0;
         for (int16_t sample : data) {
-            magnitude_sum += static_cast<uint64_t>(sample < 0 ? -sample : sample);
-        }
-        const uint32_t mean_magnitude = static_cast<uint32_t>(magnitude_sum / data.size());
-        if (mean_magnitude > AUDIO_STUCK_INPUT_MEAN_MAGNITUDE) {
-            if (++stuck_input_count_ > AUDIO_STUCK_INPUT_CHUNK_LIMIT) {
-                stuck_input_count_ = 0;
-                RequestInputRestart();
+            const uint32_t magnitude = sample < 0 ? static_cast<uint32_t>(-sample)
+                                                  : static_cast<uint32_t>(sample);
+            magnitude_sum += magnitude;
+            if (magnitude >= AUDIO_STUCK_INPUT_CLIP_MAGNITUDE) {
+                ++clipped_samples;
             }
+        }
+        const uint32_t mean_magnitude =
+            static_cast<uint32_t>(magnitude_sum / data.size());
+        const bool sustained_clipping =
+            clipped_samples * 4 >= data.size() &&
+            mean_magnitude > AUDIO_STUCK_INPUT_MEAN_MAGNITUDE;
+        if (sustained_clipping) {
+            ++stuck_input_count_;
         } else {
             stuck_input_count_ = 0;
         }
-    }
 
-    // If the request was made while audible playback was active, this is a no-op
-    // until the decode and playback queues have drained.
-    RestartInputWhenIdle();
+        if (stuck_input_count_ >= AUDIO_STUCK_INPUT_CHUNK_LIMIT) {
+            const int64_t now_us = esp_timer_get_time();
+            bool playback_drained = false;
+            {
+                std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+                playback_drained = IsPlaybackDrainedLocked();
+            }
+
+            if (!playback_drained) {
+                return true;
+            }
+            if (input_recovery_attempts_ >= AUDIO_INPUT_RECOVERY_MAX_ATTEMPTS) {
+                if (!input_recovery_exhausted_logged_) {
+                    input_recovery_exhausted_logged_ = true;
+                    ESP_LOGE(TAG,
+                             "microphone stayed clipped after %d RX recoveries; check "
+                             "INMP441 power, L/R, SCK, WS and SD wiring",
+                             input_recovery_attempts_);
+                }
+                return true;
+            }
+            if (last_input_recovery_us_ != 0 &&
+                now_us - last_input_recovery_us_ < AUDIO_INPUT_RECOVERY_COOLDOWN_US) {
+                return true;
+            }
+
+            ESP_LOGW(TAG,
+                     "microphone clipped continuously (mean %u, clipped %u/%u); "
+                     "recovering RX (attempt %d/%d)",
+                     static_cast<unsigned>(mean_magnitude),
+                     static_cast<unsigned>(clipped_samples),
+                     static_cast<unsigned>(data.size()), input_recovery_attempts_ + 1,
+                     AUDIO_INPUT_RECOVERY_MAX_ATTEMPTS);
+            codec_->EnableInput(false);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            codec_->EnableInput(true);
+            // Hold a continuous clock before sampling again. The old recovery
+            // bounced RX every few seconds, leaving the microphone permanently
+            // clipped instead of allowing it to settle.
+            vTaskDelay(pdMS_TO_TICKS(AUDIO_INPUT_RECOVERY_SETTLE_MS));
+            input_recovery_attempts_++;
+            last_input_recovery_us_ = esp_timer_get_time();
+            stuck_input_count_ = 0;
+        }
+    }
 
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据
@@ -471,6 +473,7 @@ void AudioService::OpusCodecTask() {
             task.timestamp = packet->timestamp;
             task.playback_id = packet->playback_id;
             task.media_position_ms = packet->media_position_ms;
+            task.gain_percent = packet->gain_percent;
 
             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
             bool decoded = false;
@@ -515,7 +518,16 @@ void AudioService::OpusCodecTask() {
             }
 
             lock.lock();
-            if (decoded && generation == playback_generation_ && !service_stopped_.load()) {
+            if (decoded && task.gain_percent < 100) {
+                for (auto& sample : task.pcm) {
+                    sample = static_cast<int16_t>(
+                        static_cast<int32_t>(sample) * task.gain_percent / 100);
+                }
+            }
+            const bool playback_suppressed =
+                suppressed_playback_id_ != 0 && task.playback_id == suppressed_playback_id_;
+            if (decoded && generation == playback_generation_ && !playback_suppressed &&
+                !service_stopped_.load()) {
                 audio_playback_queue_.push_back(std::move(task));
             }
             decode_in_flight_ = false;
@@ -694,6 +706,39 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
     return true;
 }
 
+void AudioService::SetPlaybackSuppressed(uint32_t playback_id, bool suppressed) {
+    if (playback_id == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    if (suppressed) {
+        suppressed_playback_id_ = playback_id;
+    } else if (suppressed_playback_id_ == playback_id) {
+        suppressed_playback_id_ = 0;
+    }
+
+    FixedQueue<std::unique_ptr<AudioStreamPacket>, kAudioTestingPacketCapacity> kept_decode;
+    while (!audio_decode_queue_.empty()) {
+        auto packet = std::move(audio_decode_queue_.front());
+        audio_decode_queue_.pop_front();
+        if (packet->playback_id != playback_id) {
+            kept_decode.push_back(std::move(packet));
+        }
+    }
+    audio_decode_queue_.swap(kept_decode);
+
+    FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> kept_playback;
+    while (!audio_playback_queue_.empty()) {
+        auto task = std::move(audio_playback_queue_.front());
+        audio_playback_queue_.pop_front();
+        if (task.playback_id != playback_id) {
+            kept_playback.push_back(std::move(task));
+        }
+    }
+    audio_playback_queue_.swap(kept_playback);
+    audio_queue_cv_.notify_all();
+}
+
 std::unique_ptr<AudioStreamPacket> AudioService::PopPacketFromSendQueue() {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     if (audio_send_queue_.empty()) {
@@ -718,6 +763,10 @@ const std::string& AudioService::GetLastWakeWord() const {
 
 std::vector<std::string> AudioService::GetWakeWords() const {
     return audio_engine_initialized_ ? audio_engine_->GetWakeWords() : std::vector<std::string>{};
+}
+
+std::string AudioService::GetWakeWordModelName() const {
+    return audio_engine_initialized_ ? audio_engine_->GetWakeWordModelName() : std::string{};
 }
 
 std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {

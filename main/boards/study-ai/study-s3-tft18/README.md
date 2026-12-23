@@ -80,7 +80,8 @@ python scripts/build.py study-ai/study-s3-tft18 --language zh-CN --wake-word nih
 ```
 
 烧录用 `scripts/flash_study_firmware.ps1`（默认写合并镜像；`-AppOnly` 保留 NVS 和
-Wi-Fi 配置），日志到共享盘看，见 `deploy/local/README.md` 的「日志」一节。
+Wi-Fi 配置），日志到共享盘后可用 `scripts/study_logs.sh -f serial` 或
+`scripts/study_log_server.py` 查看。
 
 烧完串口应能看到：
 

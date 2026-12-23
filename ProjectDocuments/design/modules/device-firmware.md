@@ -1,8 +1,9 @@
 # 模块设计：设备固件
 
 > 对应代码：`main/application.*`、`main/device_state_machine.*`、
-> `main/audio/`、`main/study/`、`main/boards/study-ai/`。
-> 实现对照：2026-12-11，仓库提交 `b2a856f`。
+> `main/audio/`、`main/music/`、`main/notify/`、`main/study/`、
+> `main/boards/study-ai/`。
+> 实现对照：2026-12-17，固件 `0.1.0.202612172148`。
 
 ## 1. 分层
 
@@ -14,12 +15,13 @@ main/main.cc
        ├─ Protocol (WebSocket) hello / listen / stt / tts / mcp
        ├─ McpServer            设备工具注册与分发
        ├─ NotifyPlayer         URL 音频流式播放（OGG/Opus）
+       ├─ BackgroundMusicPlayer 后端选曲的循环钢琴音乐（OGG/Opus）
        └─ Board                板级：引脚、codec、display、按键（单实例）
 
 StudyController（main/study/）
   ├─ StudyClient        HTTP：队列 / 整页 / 听写队列 / 音频 URL
   ├─ StudyPageSink      面板抽象：ShowPage / SetTimer / ShowStatus
-  └─ MCP 工具           self.study.* 与 self.pomodoro.*
+  └─ MCP 工具           self.study.* / self.pomodoro.* / self.music.*
 ```
 
 规则：核心模块只依赖 `Board` 接口，不引用具体板类；学习功能独立在
@@ -39,6 +41,9 @@ StudyController（main/study/）
    - `board.StartNetwork()` 异步联网。
 3. `Application::Run()`：主任务进入事件循环，处理事件位（网络、唤醒词、VAD、
    状态变化、schedule 队列、播放排空等）。
+4. 激活完成进入 `idle`：`HandleActivationDoneEvent()` 播放成功提示音，再用
+   `esp_random()` 从 `OGG_WELCOME / OGG_WELCOME_2 / OGG_WELCOME_3` 随机选一段
+   本地问候；zh-CN 的三段音频都嵌入固件，不依赖服务端 TTS。
 
 **线程约定**（`AGENTS.md` 硬规则）：
 
@@ -67,6 +72,10 @@ idle → upgrading → idle/activating
 
 - **学习模式不新增设备状态**。服务端会话状态在 `study_mode.py`，设备只有
   `study_mode_active_` 标志用于按键路由与状态条。
+- **安静待命也不新增设备状态**。`Application::sleep_mode_` 是原子布尔标志；
+  服务端调用 `self.device.enter_sleep` 后设备回 `idle`、关闭音频通道、停止/清空
+  播放与队列，但仍保持本地唤醒引擎运行。待命期间 BOOT/程序化聊天切换被抑制，
+  本地唤醒回调清除标志后才重新进入正常唤醒流程。
 - `speaking` 状态是服务端推 TTS 音频能被播出的前提；服务端主动说话前必须先发
   `tts/start`（见服务端模块文档）。
 - 任何状态变化都会 `clock_ticks_ = 0`、取消延迟聆听（`pending_listening_start_`）。
@@ -78,20 +87,32 @@ idle → upgrading → idle/activating
 | 环节 | 实现 |
 |---|---|
 | 输入引擎 | S3/P4/S31 用 `AfeAudioEngine`；小资源芯片用 `LiteAudioEngine` |
-| 唤醒 | WakeNet 在 AFE 内；MultiNet 由 `CustomWakeWord` 消费 AFE 输出 |
+| 唤醒 | WakeNet 在 AFE 内；MultiNet 由 `CustomWakeWord` 消费 AFE 输出。`study-epaper-75-simplex` 当前临时使用 MultiNet「你好小布」 |
 | 上行 | 16 kHz 单声道 PCM → Opus 编码队列 → 发送队列 |
 | 下行 | 解码队列 → 播放队列 → codec |
 | 唤醒词缓存 | 最近 2 秒 PCM 放 PSRAM 环形缓冲（64 KB），唤醒后编码上传 |
 | URL 播放 | `Application::PlayNotificationUrl()` → `NotifyPlayer` → `OggDemuxer` → 解码 |
+| 番茄钟背景乐 | `BackgroundMusicPlayer` HTTP GET 后端 OGG → `OggDemuxer` → 解码队列；单帧流控并循环 |
 
 约束：
 
 - `PlayNotificationUrl` 只在 `idle` 且通知播放器空闲时启动（`notifying` 状态）；
   学习模式中的 TTS 音频不走这条路径，由服务端推进 TTS 队列。
+- 背景音乐不进入 `notifying`，也不关闭麦克风/唤醒词；它以高位置 `playback_id`
+  标记，以 50% 增益进入同一解码队列。`SetDeviceState()` 在离开 `idle` 时先调用
+  `SuspendForSystem()`，`AudioService::SetPlaybackSuppressed()` 丢弃该流已排队的
+  解码/播放帧，但保留正在播出的 TTS 帧；回到 `idle` 后从确认播放的下一帧恢复。
+- 背景播放器每次只放行一个 Opus 包，等到 `on_playback_progress` 确认后再读下一包，
+  因而暂停时最多损失一个 60 ms 输出帧；HTTP 结束后重新 GET 同一 URL 循环。
+  曲目 URL/标题只由后端 MCP 参数提供，设备不自行选歌。
+- 背景流使用 `AudioStreamPacket.gain_percent` 做逐采样增益；前台 TTS、提示音保持
+  100%，不需要在扬声器硬件上做混音。
 - 服务端模式下，听写词音频由服务端推进 TTS 队列，设备当普通客户端。
 - 唤醒词检测在聆听时默认关闭（`CONFIG_WAKE_WORD_DETECTION_IN_LISTENING` 未开）。
 - 唤醒引擎选择是内存大头：MultiNet 比 WakeNet 多约 45 KB 内部 RAM，详见
   `design/wake-word-design.md`。
+- 安静待命关闭的是服务端上行与语音通道，不是 AFE/本地唤醒器；这样服务端会话
+  已释放，设备仍能离线检测「你好小布」并在命中后重新连接。
 
 ## 5. 学习控制器（StudyController）
 
@@ -105,7 +126,7 @@ idle → upgrading → idle/activating
 | `kNext` / `kPrev` | 循环翻页（队列空时触发重载） |
 | `kToggleAnswer` | 题目/答案页切换 |
 | `kPlayAudio` | 播当前条目的预生成音频（旧设备端听写遗留） |
-| `kStartPomodoro` / `kStopPomodoro` / `kPomodoroTick` | 番茄钟；无局刷时每 5 分钟重画，局刷时每分钟 |
+| `kStartPomodoro` / `kStopPomodoro` / `kPomodoroTick` | 番茄钟；开始时可带后端曲目 URL/标题，归零或停止时一并停乐；状态条每分钟（局刷）或 5 分钟（全刷）更新 |
 | `kStudyShowPage` | 服务端给定 URL → 拉 48,000 字节 → 刷屏（带 ETag/304） |
 | `kStudyStatusText` | 状态条短文本（`CN 3/25`、`M 2/5 A`），空串清除 |
 | 听写本地命令（`kDictation*`） | 设备端听写会话；当前未注册为 MCP 工具 |
@@ -126,12 +147,36 @@ idle → upgrading → idle/activating
 | `self.study.status_text` | 状态条文本 | 最长 32 |
 | `self.study.set_mode` | 学习模式开关 | 影响 TFT 按键路由 |
 | `self.study.stop` | 退出学习模式并清状态条 | 让模型有真实工具可调，避免念工具名 |
-| `self.pomodoro.start/stop` | 专注计时 1–120 分钟 | |
+| `self.pomodoro.start` | 专注计时 1–120 分钟；可选 `music_url`、`music_title` | 有 URL 时立即交给背景播放器 |
+| `self.pomodoro.stop` | 停止计时和背景音乐 | 同时退出当前聆听回合 |
+| `self.music.next` | 换成后端给定 URL 的曲目并循环 | URL 必填，设备不决定下一首 |
+| `self.music.stop/pause/resume` | 停止/暂停/恢复背景音乐 | `stop` 不结束番茄钟 |
+| `self.music.status` | 返回 `state/title/url/error` JSON | 重连后供后端核对 |
+| `self.device.enter_sleep` | 进入静音待命：停通知/解码、清队列、关语音通道，保持本地唤醒 | 通用 MCP 工具；服务端静音闸门直接调用 |
 
 服务端看到的完整清单还包含通用工具（`self.get_device_status`、
-`self.audio_speaker.set_volume`、`self.screen.set_brightness/theme`），共 17 个。
+`self.audio_speaker.set_volume`、`self.device.enter_sleep` 等）。数量以启动时
+`LogToolInventory` 和实际 `tools/list` 为准；音乐相关新增 5 个 `self.music.*`
+工具。
 
-### 5.3 按键路由
+### 5.3 静音待命控制
+
+```text
+服务端 ASR：「小布，安静」
+  → MCP self.device.enter_sleep {}
+  → Application::EnterSleepMode()（Schedule 到主任务）
+  → sleep_mode_ = true；回 idle；停止通知/解码并清上下行队列
+  → CloseAudioChannel()；LOW_POWER；EnableWakeWordDetection(true)
+
+本地 MultiNet：「你好小布」
+  → HandleWakeWordDetectedEvent()
+  → sleep_mode_ = false → BeginWakeWordInvoke() → 重连并开始聆听
+```
+
+这里的“睡眠”是静音待命而非 CPU deep sleep：后者会停止 AFE/MultiNet，设备就
+无法继续听本地唤醒词。睡眠入口只由后端工具调用，设备不维护学习/睡眠会话状态。
+
+### 5.4 按键路由
 
 只有 `study-tft-18` 有额外按键逻辑：学习模式中 BOOT 键等价于说「下一个」，
 通过 `ReportStudyKey()` 发一条合成 `listen/detect` 文本：
@@ -157,7 +202,7 @@ WebSocket）。
 | 板 | 显示 | 音频 | 特殊点 |
 |---|---|---|---|
 | `study-s3-epaper75` | UC8179 7.5" 800×480，四线 SPI | INMP441 + MAX98357A 共用 I2S 时钟 | 状态条画在 x620..792 / y440..476，后端必须留白 |
-| `study-s3-epaper75-simplex` | 同款面板 | INMP441 + MAX98357A，两路 I2S（沿用 TFT 接线） | 与上者只差 BUSY：GPIO7（功放 DIN 占用）→ GPIO14 |
+| `study-s3-epaper75-simplex` | 同款面板 | INMP441 + MAX98357A，两路 I2S（MIC 移至 GPIO47/21/1） | 与上者只差 BUSY：GPIO7（功放 DIN 占用）→ GPIO14；当前用 MultiNet 唤醒「你好小布」 |
 | `reterminal-e1001` | 同款面板，Seeed 固定引脚 | 板载 PDM 麦（需 GPIO38 拉高）+ 外接 I2S 功放 | 32MB Flash，分区 `partitions/v2/32m.csv`；烧录带 `--flash-size 32MB` |
 | `study-s3-tft18` | ST7735 128×160 | 两路 I2S（simplex） | 不画整页，只弹 `3/17 Q` 状态提示 |
 
@@ -175,6 +220,10 @@ WebSocket）。
   - `After board/audio init` 后的 `free sram / minimal sram`；
   - `Before AFE create / After AFE create` 的 `free / min / largest`；
   - `Model 0: …` 是否是要用的唤醒模型。
+- 静音待命/“你好小布”构建 `0.1.0.202612172127` 实测加载
+  `Model 0: fst`、`Model 1: mn7_cn`，唯一活动命令 `ni hao xiao bu`；
+  `After AFE create` 为 `free=167887 min=7784 largest=98304`。`min=7784` 仍偏低，
+  连续长时间听写、Wi-Fi 高负载和待命唤醒率必须继续真机观察。
 - 构建默认开启 `CONFIG_ESP_TASK_WDT_PANIC`，让看门狗重启前打印任务栈。
 
 ## 9. 测试与验证
@@ -182,8 +231,13 @@ WebSocket）。
 | 层 | 手段 |
 |---|---|
 | 构建链 | `python3 -m unittest discover -s scripts/tests -v` |
-| 服务端闸门 | `deploy/local/xiaozhi-server/tools/study_gate_sim.py`（假 conn + 真后端） |
-| 协议链路 | `deploy/local/xiaozhi-server/tools/fake_device_test.py`（假设备 WS） |
+| Agent 网关 | `xiaoan-agent` 的 M1 网关、WebSocket 与假后端测试 |
+| 协议链路 | `xiaoan-agent` 的假设备/协议回归测试 |
 | 真机 | 串口日志、`scripts/serial_capture.ps1`、共享盘日志 |
 
-编译通过不等于硬件验证；屏幕时序、局刷、麦克风增益、功放供电必须真机确认。
+静音待命链路已通过服务端闸门/实时假设备测试与 COM7 启动验证；真机仍需完成
+「小布，安静 → BOOT 无效 → 你好小布恢复」的完整语音闭环。
+
+番茄钟/音乐相关已通过固件编译与服务端假设备参数验证（`music_url`、`next/pause/
+resume/stop`）；编译通过不等于硬件验证。真机仍需确认音乐听感、背景音量、
+麦克风回授、语音打断后原曲恢复和 30 分钟以上连续循环。

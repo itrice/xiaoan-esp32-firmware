@@ -2,8 +2,7 @@
 # Watch the study logs from this machine (WSL), without leaving the terminal.
 #
 # Mirrors what the shared folder shows (\\192.168.1.66\Extend\WorkingExtend\esp32-logs):
-#   - the xiaozhi-server log (study mode, ASR, MCP tool calls)
-#   - any serial capture a Windows machine dropped into the same folder
+#   - any serial or Agent-side capture dropped into the shared folder
 #
 #   ./scripts/study_logs.sh             # follow the newest log, filter to useful lines
 #   ./scripts/study_logs.sh -a          # no filter, everything
@@ -51,7 +50,7 @@ if [ "$ALL" -eq 1 ]; then
     exec tail -n 200 -F "$FILE"
 fi
 
-# Keep the lines that explain behaviour: study mode decisions, tool calls,
-# errors and the device connection. Plain chatter stays out of the way.
+# Keep the lines that explain behaviour: device/protocol decisions, tool calls,
+# errors and connections. Plain chatter stays out of the way.
 exec tail -n 200 -F "$FILE" | grep --line-buffered -E \
     'study|学习|MCP|mcp|工具调用|listen消息|hello|连接|断开|ERROR|WARNING|Traceback|ota|OTA'
