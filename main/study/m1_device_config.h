@@ -23,12 +23,11 @@ inline bool IsSafeHeaderValue(const std::string& value) {
     return true;
 }
 
-inline bool LoadAgentOrigin(std::string* out, std::string* error = nullptr) {
+inline bool NormalizeAgentOrigin(const std::string& input, std::string* out) {
     if (out == nullptr) {
         return false;
     }
-    Settings settings("study_m1", false);
-    std::string origin = settings.GetString("agent_origin", "");
+    std::string origin = input;
     while (!origin.empty() && origin.back() == '/') {
         origin.pop_back();
     }
@@ -44,12 +43,46 @@ inline bool LoadAgentOrigin(std::string* out, std::string* error = nullptr) {
         }
     }
     if (origin.size() > 256 || !valid_authority) {
+        return false;
+    }
+    *out = std::move(origin);
+    return true;
+}
+
+inline bool LoadAgentOrigin(std::string* out, std::string* error = nullptr) {
+    if (out == nullptr) {
+        return false;
+    }
+    std::string configured;
+#ifdef CONFIG_STUDY_M1_AGENT_ORIGIN
+    configured = CONFIG_STUDY_M1_AGENT_ORIGIN;
+#endif
+    if (!configured.empty()) {
+        std::string normalized_configured;
+        if (!NormalizeAgentOrigin(configured, &normalized_configured)) {
+            if (error != nullptr) {
+                *error = "invalid configured agent origin";
+            }
+            return false;
+        }
+        Settings settings("study_m1", true);
+        std::string saved;
+        const bool saved_valid = NormalizeAgentOrigin(
+            settings.GetString("agent_origin", ""), &saved);
+        if (!saved_valid || saved != normalized_configured) {
+            settings.SetString("agent_origin", normalized_configured);
+        }
+        *out = std::move(normalized_configured);
+        return true;
+    }
+
+    Settings settings("study_m1", false);
+    if (!NormalizeAgentOrigin(settings.GetString("agent_origin", ""), out)) {
         if (error != nullptr) {
             *error = "invalid agent origin";
         }
         return false;
     }
-    *out = std::move(origin);
     return true;
 }
 
