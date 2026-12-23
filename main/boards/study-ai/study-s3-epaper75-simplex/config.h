@@ -45,7 +45,7 @@
 #define EPD_BUSY_ACTIVE_LOW 1
 // Fast waveform only for consecutive Chinese/English vocabulary pages and
 // small status-strip updates. Dashboard and math pages always force a full
-// refresh; the display driver also schedules a full cleanup every 15 partials.
+// refresh; the display driver performs a full cleanup after at most 6 partials.
 #define EPD_ENABLE_PARTIAL_REFRESH 1
 
 // ---------------------------------------------------------------------------
