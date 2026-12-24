@@ -67,7 +67,7 @@ public:
     void SetTimer(int64_t remaining_seconds, bool running) override;
 
     // Enables region/status-strip partial refresh. A full refresh is forced for
-    // every 15 partial updates so residual ink does not accumulate.
+    // every 6 partial updates so residual ink does not accumulate.
     void SetPartialRefreshEnabled(bool enabled);
     bool SupportsPartialRefresh() const override { return partial_refresh_enabled_; }
 

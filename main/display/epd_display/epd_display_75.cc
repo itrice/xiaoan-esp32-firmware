@@ -409,6 +409,13 @@ void Epaper75Display::WaitBusy(const char* stage) {
 }
 
 void Epaper75Display::PushFrame(const uint8_t* frame) {
+    int black_pixels = 0;
+    for (int i = 0; i < kFrameBytes; ++i) {
+        black_pixels += 8 - __builtin_popcount(static_cast<unsigned>(frame[i]));
+    }
+    ESP_LOGI(TAG, "full refresh frame: %d black pixels (%.2f%%)", black_pixels,
+             100.0f * black_pixels / (kWidth * kHeight));
+
     // Seeed_GFX's EPaper::update() wakes a sleeping UC8179 with a reset plus
     // fast initialization before every frame. This is required by the Good
     // Display variant even though it uses the same controller family.
