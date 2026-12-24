@@ -563,7 +563,9 @@ int StudyClient::FetchM1Frame(const std::string& resource_path, const std::strin
     }
     int result = -5;
     if (esp_http_client_open(client, 0) == ESP_OK) {
-        if (esp_http_client_fetch_headers(client) != ESP_OK) {
+        // fetch_headers returns the Content-Length (0 for chunked responses),
+        // not an esp_err_t. Only negative values indicate an error.
+        if (esp_http_client_fetch_headers(client) < 0) {
             error = "cannot read page response headers";
             esp_http_client_close(client);
             esp_http_client_cleanup(client);
