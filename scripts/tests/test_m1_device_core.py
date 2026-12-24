@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -15,6 +16,61 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class M1DeviceCoreTest(unittest.TestCase):
+    def test_environment_switch_contract(self):
+        board_dir = ROOT / "main/boards/study-ai/study-s3-epaper75-simplex"
+        board_config = json.loads((board_dir / "config.json").read_text(encoding="utf-8"))
+        options = board_config["builds"][0]["sdkconfig_append"]
+        self.assertIn("CONFIG_STUDY_M1_ENV_SWITCH=y", options)
+        self.assertIn(
+            'CONFIG_STUDY_M1_AGENT_ORIGIN="http://192.168.1.66:18000"', options
+        )
+        self.assertIn(
+            'CONFIG_STUDY_M1_DEV_AGENT_ORIGIN="http://192.168.1.66:18100"', options
+        )
+
+        config_header = (
+            ROOT / "main/study/m1_device_config.h"
+        ).read_text(encoding="utf-8")
+        keys = dict(
+            re.findall(
+                r'constexpr char (k\w+NvsKey)\[\] = "([^"]+)";',
+                config_header,
+            )
+        )
+        self.assertEqual(
+            keys,
+            {
+                "kEnvironmentNvsKey": "env",
+                "kDevOriginNvsKey": "dev_origin",
+                "kProdOriginNvsKey": "prod_origin",
+                "kDevDeviceIdNvsKey": "dev_device_id",
+                "kProdDeviceIdNvsKey": "prod_device_id",
+                "kDevTokenNvsKey": "dev_token",
+                "kProdTokenNvsKey": "prod_token",
+                "kCacheEnvironmentNvsKey": "cache_env",
+            },
+        )
+        for key in keys.values():
+            self.assertLessEqual(len(key.encode("utf-8")), 15, key)
+
+        board_source = (
+            board_dir / "study_s3_epaper75_simplex.cc"
+        ).read_text(encoding="utf-8")
+        self.assertIn("study_m1::InitializeDeviceProfiles();", board_source)
+        self.assertIn("InitializeEnvironmentConsole();", board_source)
+        self.assertIn("display_.SetEnvironmentLabel(label.c_str());", board_source)
+        self.assertIn("study_m1::ClearCurrentEnvironmentCredentials();", board_source)
+        self.assertNotIn("device_token", board_source)
+        self.assertIn("RuntimeEnvironmentStorage() = current;", config_header)
+        self.assertIn("return RuntimeEnvironmentStorage();", config_header)
+
+        switch_script = (
+            ROOT / "scripts/switch_study_environment.ps1"
+        ).read_text(encoding="utf-8")
+        self.assertIn("[ValidateSet('status', 'dev', 'prod')]", switch_script)
+        self.assertIn('$serial.Write("env $Environment`r`n")', switch_script)
+        self.assertIn("'xiaoan>'", switch_script)
+
     def test_study_partition_reserves_persistent_storage(self):
         board_config = json.loads(
             (

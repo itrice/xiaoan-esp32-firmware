@@ -92,7 +92,13 @@ Ota::~Ota() {}
 
 std::string Ota::GetCheckVersionUrl() {
 #if CONFIG_STUDY_M1_CORE
-    return CONFIG_OTA_URL;
+    std::string origin;
+    std::string error;
+    if (!study_m1::LoadAgentOrigin(&origin, &error)) {
+        ESP_LOGE(TAG, "M1 Agent origin unavailable: %s", error.c_str());
+        return {};
+    }
+    return origin + "/xiaozhi/ota/";
 #else
     Settings settings("wifi", false);
     std::string url = settings.GetString("ota_url");

@@ -81,10 +81,32 @@ USB Serial/JTAG，GPIO43/44 是串口）。
   旧固件的 8 MB `assets` 会覆盖并破坏 `study_data` 所在的 1 MB 尾部区域，因此回滚后
   应重新配网，或按完整资源包重建 `assets`；`study_data` 中的缓存和未发事件不可恢复。
 
+## 测试固件双环境切换
+
+当前板级 `config.json` 显式启用默认关闭的
+`CONFIG_STUDY_M1_ENV_SWITCH=y`，供单台实验终端在 `prod`
+（`192.168.1.66:18000`）和 `dev`（`192.168.1.66:18100`）间切换。完整设计、
+NVS 迁移、缓存隔离和验收步骤见
+[`docs/study-m1-environment-switching-zh.md`](../../../../docs/study-m1-environment-switching-zh.md)。
+
+```powershell
+.\scripts\switch_study_environment.ps1 -Port COM7 -Environment status
+.\scripts\switch_study_environment.ps1 -Port COM7 -Environment dev
+.\scripts\switch_study_environment.ps1 -Port COM7 -Environment prod
+```
+
+- 每个环境首次扫码绑定一次，之后切换无需重新配对；长按 BOOT 只清除当前环境
+  凭据，并在重启时 fail-closed 清除当前环境本地 M1 状态；
+- 每次实际切换会 fail-closed 清空旧 `cache_epoch`、页面缓存和事件 outbox，再重启
+  进入目标环境；切回同一环境不重启、不清缓存；
+- 屏幕状态条在保留区显示 `DEV`/`PROD`，串口 `env status` 不输出 token；
+- 语音、MCP 和模型不能切换环境；
+- **这是测试构建能力。正式生产固件必须把该开关改为 `n` 并移除 dev origin。**
+
 ## 屏幕内容
 
 与墨水屏版一致：整页由学习后端渲染成 800×480 1bpp 位图（48000 字节），设备只下载、
-叠加状态条（番茄钟倒计时 + 电量）并推屏。
+叠加状态条（测试固件环境标识 + 番茄钟倒计时 + 电量）并推屏。
 
 - 状态条占 `x 620..792, y 440..476`，后端渲染时必须留白。
 - 整屏全刷约 3 秒；本板的 `EPD_ENABLE_PARTIAL_REFRESH` 已设为 `1`。词汇页

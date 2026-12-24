@@ -19,6 +19,17 @@ constexpr size_t kMaxEventPayloadBytes = 8 * 1024;
 constexpr uint64_t kMinimumTrustedUnixTime = 1577836800ULL;
 constexpr std::string_view kLearningPageLayoutVersion = "eink-learning-v3";
 
+enum class DeploymentEnvironment : uint8_t {
+    kDev,
+    kProd,
+};
+
+bool ParseDeploymentEnvironment(std::string_view value, DeploymentEnvironment* environment);
+std::string_view DeploymentEnvironmentName(DeploymentEnvironment environment);
+std::string_view DeploymentEnvironmentLabel(DeploymentEnvironment environment);
+bool CacheEnvironmentMatches(std::string_view cached_environment,
+                             DeploymentEnvironment active_environment);
+
 bool IsOpaqueId(std::string_view value);
 std::string Sha256Hex(std::string_view data);
 bool ParseUtcIso8601(std::string_view value, uint64_t* unix_seconds);

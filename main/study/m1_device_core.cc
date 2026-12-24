@@ -395,6 +395,35 @@ private:
 
 }  // namespace
 
+bool ParseDeploymentEnvironment(std::string_view value, DeploymentEnvironment* environment) {
+    if (environment == nullptr) {
+        return false;
+    }
+    if (value == "dev") {
+        *environment = DeploymentEnvironment::kDev;
+        return true;
+    }
+    if (value == "prod") {
+        *environment = DeploymentEnvironment::kProd;
+        return true;
+    }
+    return false;
+}
+
+std::string_view DeploymentEnvironmentName(DeploymentEnvironment environment) {
+    return environment == DeploymentEnvironment::kDev ? "dev" : "prod";
+}
+
+std::string_view DeploymentEnvironmentLabel(DeploymentEnvironment environment) {
+    return environment == DeploymentEnvironment::kDev ? "DEV" : "PROD";
+}
+
+bool CacheEnvironmentMatches(std::string_view cached_environment,
+                             DeploymentEnvironment active_environment) {
+    DeploymentEnvironment parsed = DeploymentEnvironment::kProd;
+    return ParseDeploymentEnvironment(cached_environment, &parsed) && parsed == active_environment;
+}
+
 bool IsOpaqueId(std::string_view value) {
     if (value.size() < 8 || value.size() > 128) {
         return false;

@@ -15,6 +15,7 @@ M1 的语音与学习网关已统一由 `xiaoan-agent` 承担，旧 `xiaozhi-ser
 | [`design/overall-design.md`](design/overall-design.md) | 总体设计：系统角色、模式、拓扑、关键决策 | 概要 |
 | [`design/wake-word-design.md`](design/wake-word-design.md) | 唤醒词设计方案：把「你好小智」换成「你好小布」的路线与取舍 | 专题设计 |
 | [`design/modules/device-firmware.md`](design/modules/device-firmware.md) | 固件分层、状态机、音频、学习控制器、MCP 工具、板级变体 | 细节 |
+| [`study-m1-environment-switching-zh.md`](../docs/study-m1-environment-switching-zh.md) | 单台实验终端 dev/prod 双 profile、串口切换、缓存隔离与状态条 | 专题设计 |
 | [`design/modules/server-study-gate.md`](design/modules/server-study-gate.md) | 旧服务端学习闸门设计（仅历史参考） | 归档 |
 | [`design/modules/study-content-and-backend.md`](design/modules/study-content-and-backend.md) | 听写/数学内容链路、学习后端接口与缓存（含历史方案） | 细节 |
 | [`design/modules/display-pipeline.md`](design/modules/display-pipeline.md) | 墨水屏整页显示、状态条、局刷、TFT 过渡屏 | 细节 |

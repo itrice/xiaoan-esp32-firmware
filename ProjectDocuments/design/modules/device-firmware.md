@@ -31,7 +31,8 @@ StudyController（main/study/）
 
 1. `app_main`：初始化 NVS，取 `Application::GetInstance()`。
 2. `Application::Initialize()`：
-   - 板构造函数已建好 display/codec/按键，并调用
+   - 板构造函数在显示和网络启动前调用 `InitializeDeviceProfiles()`（测试固件
+     双环境时），再建好 display/codec/按键，并调用
      `StudyController::Initialize(&sink)` + `RegisterMcpTools()`；
    - `SetupUI`、打印 `Firmware <board>/<version>`；
    - `AudioService::Initialize/Start`，打印
@@ -184,11 +185,39 @@ idle → upgrading → idle/activating
 它和服务端 ASR 文本走同一个闸门，因此学习模式未开启时会被同样拒绝。
 墨水屏两块板只有 BOOT 键（配网/切对话），翻页靠语音。
 
+### 5.5 测试固件 dev / prod 双环境
+
+`study-s3-epaper75-simplex` 的当前测试配置启用
+`CONFIG_STUDY_M1_ENV_SWITCH=y`，用于单台实验终端在 `prod`
+（`192.168.1.66:18000`）和 `dev`（`192.168.1.66:18100`）间切换。该能力默认
+关闭，只供开发验证，不是学生功能，也不允许语音、MCP 或模型修改环境。
+
+- `m1_device_config.h` 在 `study_m1` NVS 分别保存 `env`、两个 origin、两个
+  `device_id/token` 和 `cache_env`；旧固定 key 首次升级迁入 prod profile；
+- `StudyController::Initialize()` 在加载缓存前比较 `env` 与 `cache_env`。失配时
+  先撤销持久 `cache_epoch`、清事件 outbox 和页面缓存，全部成功后才写新标记；
+  清理失败保持不可信，下次启动继续 fail-closed；
+- 当前运行环境在启动时固定；串口切换只写下一启动环境的 `env` 并重启，重启前
+  不切换凭据和业务源站，避免并发请求混用两个环境；
+- 扫码批准只保存当前环境凭据；长按 BOOT 只清当前环境身份和本地 M1 状态，另一
+  环境绑定、Wi-Fi 和 `env` 保持不变；本地状态由下次启动的 fail-closed 清理
+  完成；
+- OTA 地址由当前 Agent origin 生成；页面、音频和 WebSocket 跟随当前环境；
+- 状态条在 `x620..792 / y440..476` 保留区显示 `DEV`/`PROD`，计时器缩为 2 倍
+  字号并右移，电池仍从 `x742` 开始；
+- 目标板注册 UART `env [status|dev|prod]`，状态输出不包含 token；
+  `scripts/switch_study_environment.ps1` 是对应的 Windows 操作入口；
+- 正式生产固件必须关闭 `CONFIG_STUDY_M1_ENV_SWITCH`，不携带 dev origin 或切换
+  命令；测试镜像不得混入生产发布。
+
+完整 NVS 表、切换时序、缓存隔离、生产门禁和真机清单见
+[`docs/study-m1-environment-switching-zh.md`](../../../docs/study-m1-environment-switching-zh.md)。
+
 ## 6. 网络与协议
 
 | 项 | 说明 |
 |---|---|
-| OTA | 启动时 POST `/xiaozhi/ota/`，拿固件版本与 WebSocket 地址；NVS `wifi.ota_url` 优先 |
+| OTA | 启动时 POST 当前 Agent 的 `/xiaozhi/ota/`，拿固件版本与 WebSocket 地址；M1 origin 由环境 profile 决定，非 M1 旧路径才使用 `wifi.ota_url` |
 | WebSocket | `/xiaozhi/v1/`；hello 上报板型、版本、能力（mcp、aec、glyph_push 等） |
 | 上行 | 音频帧、`listen/start|stop`、`abort`、`mcp` 结果、学习按键文本 |
 | 下行 | 音频帧、`stt`、`tts`（start/sentence_start/stop）、`mcp` 请求、`alert`、`system` |
@@ -233,6 +262,7 @@ WebSocket）。
 | 构建链 | `python3 -m unittest discover -s scripts/tests -v` |
 | Agent 网关 | `xiaoan-agent` 的 M1 网关、WebSocket 与假后端测试 |
 | 协议链路 | `xiaoan-agent` 的假设备/协议回归测试 |
+| 终端双环境 | C++ 环境/缓存失配宿主测试、Python 静态契约、ESP-IDF 目标构建；真机切换清单单独验收 |
 | 真机 | 串口日志、`scripts/serial_capture.ps1`、共享盘日志 |
 
 静音待命链路已通过服务端闸门/实时假设备测试与 COM7 启动验证；真机仍需完成
