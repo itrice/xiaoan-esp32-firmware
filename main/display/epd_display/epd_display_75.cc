@@ -56,39 +56,40 @@ const uint8_t kDigits[10][5] = {
 
 const uint8_t kGlyphColon[5] = {0x00, 0x36, 0x36, 0x00, 0x00};
 const uint8_t kGlyphDash[5] = {0x08, 0x08, 0x08, 0x08, 0x08};
+const uint8_t kGlyphD[5] = {0x7F, 0x41, 0x41, 0x41, 0x3E};
+const uint8_t kGlyphE[5] = {0x7F, 0x49, 0x49, 0x49, 0x41};
+const uint8_t kGlyphV[5] = {0x1F, 0x20, 0x40, 0x20, 0x1F};
+const uint8_t kGlyphP[5] = {0x7F, 0x09, 0x09, 0x09, 0x06};
+const uint8_t kGlyphR[5] = {0x7F, 0x09, 0x19, 0x29, 0x46};
+const uint8_t kGlyphO[5] = {0x3E, 0x41, 0x41, 0x41, 0x3E};
 
 // UC8179 waveform tables from the Good Display/Seeed_GFX driver that has
 // already refreshed this exact panel successfully. A Good Display panel without
 // an OTP waveform remains blank even though SPI, RESET and BUSY are all valid.
 const uint8_t kGoodDisplayLutVcom[42] = {
-    0x26, 0x0F, 0x18, 0x18, 0x14, 0x01, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x01,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x26, 0x0F, 0x18, 0x18, 0x14, 0x01, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 const uint8_t kGoodDisplayLutWw[42] = {
-    0x55, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x2A, 0x02, 0x1C, 0x02, 0x0D, 0x01,
-    0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x55, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x2A, 0x02, 0x1C, 0x02, 0x0D, 0x01, 0x80, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 const uint8_t kGoodDisplayLutKw[42] = {
-    0x55, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x2A, 0x02, 0x1C, 0x02, 0x0D, 0x01,
-    0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x55, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x2A, 0x02, 0x1C, 0x02, 0x0D, 0x01, 0x80, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 const uint8_t kGoodDisplayLutWk[42] = {
-    0xAA, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x15, 0x02, 0x1C, 0x02, 0x0D, 0x01,
-    0x40, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xAA, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x15, 0x02, 0x1C, 0x02, 0x0D, 0x01, 0x40, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 const uint8_t kGoodDisplayLutKk[42] = {
-    0xAA, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x15, 0x02, 0x1C, 0x02, 0x0D, 0x01,
-    0x40, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xAA, 0x06, 0x0C, 0x17, 0x02, 0x01, 0x15, 0x02, 0x1C, 0x02, 0x0D, 0x01, 0x40, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
 const uint8_t* GlyphFor(char c) {
@@ -101,7 +102,22 @@ const uint8_t* GlyphFor(char c) {
     if (c == '-') {
         return kGlyphDash;
     }
-    return nullptr;
+    switch (c) {
+        case 'D':
+            return kGlyphD;
+        case 'E':
+            return kGlyphE;
+        case 'V':
+            return kGlyphV;
+        case 'P':
+            return kGlyphP;
+        case 'R':
+            return kGlyphR;
+        case 'O':
+            return kGlyphO;
+        default:
+            return nullptr;
+    }
 }
 
 }  // namespace
@@ -337,10 +353,8 @@ void Epaper75Display::LoadGoodDisplayLut() {
         uint8_t command;
         const uint8_t* data;
     } tables[] = {
-        {kCmdLutVcom, kGoodDisplayLutVcom},
-        {kCmdLutWw, kGoodDisplayLutWw},
-        {kCmdLutKw, kGoodDisplayLutKw},
-        {kCmdLutWk, kGoodDisplayLutWk},
+        {kCmdLutVcom, kGoodDisplayLutVcom}, {kCmdLutWw, kGoodDisplayLutWw},
+        {kCmdLutKw, kGoodDisplayLutKw},     {kCmdLutWk, kGoodDisplayLutWk},
         {kCmdLutKk, kGoodDisplayLutKk},
     };
     for (const auto& table : tables) {
@@ -401,7 +415,8 @@ void Epaper75Display::WaitBusy(const char* stage) {
         vTaskDelay(pdMS_TO_TICKS(10));
         waited_ms += 10;
         if (waited_ms >= kBusyTimeoutMs) {
-            ESP_LOGW(TAG, "%s: BUSY stayed asserted for %d ms, continuing anyway", stage, waited_ms);
+            ESP_LOGW(TAG, "%s: BUSY stayed asserted for %d ms, continuing anyway", stage,
+                     waited_ms);
             return;
         }
     }
@@ -455,9 +470,7 @@ void Epaper75Display::PushFrame(const uint8_t* frame) {
     ESP_LOGI(TAG, "full refresh complete");
 }
 
-void Epaper75Display::FillFrame(uint8_t value) {
-    memset(frame_, value, kFrameBytes);
-}
+void Epaper75Display::FillFrame(uint8_t value) { memset(frame_, value, kFrameBytes); }
 
 bool Epaper75Display::ShowPage(const uint8_t* frame) { return ShowPage(frame, false); }
 
@@ -472,8 +485,8 @@ bool Epaper75Display::ShowPage(const uint8_t* frame, bool allow_partial) {
         memcpy(page_, frame, kFrameBytes);
         ComposeLocked();
         dirty_ = true;
-        page_dirty_ = !allow_partial || !partial_refresh_enabled_ || !have_displayed_frame_ ||
-                      page_dirty_;
+        page_dirty_ =
+            !allow_partial || !partial_refresh_enabled_ || !have_displayed_frame_ || page_dirty_;
     }
     RequestRefresh();
     return true;
@@ -518,6 +531,25 @@ void Epaper75Display::SetTimer(int64_t remaining_seconds, bool running) {
     RequestRefresh();
 }
 
+void Epaper75Display::SetEnvironmentLabel(const char* label) {
+    std::string next;
+    if (label != nullptr && (strcmp(label, "DEV") == 0 || strcmp(label, "PROD") == 0)) {
+        next = label;
+    }
+    {
+        std::lock_guard<std::timed_mutex> guard(mutex_);
+        if (environment_label_ == next) {
+            return;
+        }
+        environment_label_ = std::move(next);
+        if (initialized_) {
+            ComposeLocked();
+            dirty_ = true;
+        }
+    }
+    RequestRefresh();
+}
+
 void Epaper75Display::ComposeLocked() {
     if (page_ != nullptr) {
         memcpy(frame_, page_, kFrameBytes);
@@ -530,6 +562,15 @@ void Epaper75Display::ComposeLocked() {
 void Epaper75Display::DrawStatusLocked() {
     // The backend must keep this strip blank: x 620..792, y 440..476.
     constexpr int kStripY = 444;
+    int timer_x = 620;
+    int timer_scale = 3;
+    int indicator_height = 18;
+    if (!environment_label_.empty()) {
+        DrawTextLocked(620, kStripY, environment_label_.c_str(), 2);
+        timer_x = 620 + static_cast<int>(environment_label_.size()) * 12 + 2;
+        timer_scale = 2;
+        indicator_height = 14;
+    }
 
     if (timer_seconds_ >= 0) {
         int64_t remaining = timer_seconds_;
@@ -543,15 +584,15 @@ void Epaper75Display::DrawStatusLocked() {
         char text[20];
         snprintf(text, sizeof(text), "%02d:%02d", minutes, seconds);
 
-        int x = 620;
+        int x = timer_x;
         if (timer_running_) {
             for (int dx = 0; dx < 10; dx++) {
-                for (int dy = 0; dy < 18; dy++) {
+                for (int dy = 0; dy < indicator_height; dy++) {
                     SetPixelLocked(x + dx, kStripY + dy, true);
                 }
             }
         }
-        DrawTextLocked(x + 14, kStripY, text, 3);
+        DrawTextLocked(x + 14, kStripY, text, timer_scale);
     }
 
     if (battery_percent_ >= 0) {
@@ -569,8 +610,8 @@ void Epaper75Display::DrawTextLocked(int x, int y, const char* text, int scale) 
                     if ((glyph[column] >> row) & 0x01) {
                         for (int dy = 0; dy < scale; dy++) {
                             for (int dx = 0; dx < scale; dx++) {
-                                SetPixelLocked(cursor + column * scale + dx,
-                                               y + row * scale + dy, true);
+                                SetPixelLocked(cursor + column * scale + dx, y + row * scale + dy,
+                                               true);
                             }
                         }
                     }
@@ -651,13 +692,11 @@ void Epaper75Display::RefreshTask() {
             if (dirty_ && tx_frame_ != nullptr) {
                 dirty_ = false;
 
-                full_refresh = page_dirty_ || !partial_refresh_enabled_ ||
-                               !have_displayed_frame_ ||
+                full_refresh = page_dirty_ || !partial_refresh_enabled_ || !have_displayed_frame_ ||
                                partials_since_full_ >= kMaxPartialsBeforeFull;
                 page_dirty_ = false;
 
-                if (!full_refresh &&
-                    !FindDirtyRect(frame_, tx_frame_, &x1, &y1, &x2, &y2)) {
+                if (!full_refresh && !FindDirtyRect(frame_, tx_frame_, &x1, &y1, &x2, &y2)) {
                     continue;
                 }
 
@@ -690,8 +729,8 @@ void Epaper75Display::SetPartialRefreshEnabled(bool enabled) {
     ESP_LOGI(TAG, "partial refresh %s", enabled ? "enabled" : "disabled");
 }
 
-bool Epaper75Display::FindDirtyRect(const uint8_t* current, const uint8_t* previous, int* x1, int* y1,
-                                    int* x2, int* y2) const {
+bool Epaper75Display::FindDirtyRect(const uint8_t* current, const uint8_t* previous, int* x1,
+                                    int* y1, int* x2, int* y2) const {
     int min_byte = kStride;
     int max_byte = -1;
     int min_row = kHeight;
@@ -785,12 +824,10 @@ bool Epaper75Display::SetEmotion(const char* emotion) {
 }
 
 void Epaper75Display::SetChatMessage(const char* role, const char* content) {
-    ESP_LOGI(TAG, "chat [%s]: %s", role != nullptr ? role : "",
-             content != nullptr ? content : "");
+    ESP_LOGI(TAG, "chat [%s]: %s", role != nullptr ? role : "", content != nullptr ? content : "");
 }
 
-void Epaper75Display::ClearChatMessages() {
-}
+void Epaper75Display::ClearChatMessages() {}
 
 bool Epaper75Display::Lock(int timeout_ms) {
     if (timeout_ms <= 0) {
@@ -799,6 +836,4 @@ bool Epaper75Display::Lock(int timeout_ms) {
     return mutex_.try_lock_for(std::chrono::milliseconds(timeout_ms));
 }
 
-void Epaper75Display::Unlock() {
-    mutex_.unlock();
-}
+void Epaper75Display::Unlock() { mutex_.unlock(); }

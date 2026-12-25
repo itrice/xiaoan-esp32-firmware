@@ -85,6 +85,23 @@ void StudyController::Initialize(StudyPageSink* sink) {
     }
 
 #if CONFIG_STUDY_M1_CORE
+    bool cache_environment_current = true;
+#if CONFIG_STUDY_M1_ENV_SWITCH
+    const study_m1::DeploymentEnvironment active_environment = study_m1::CurrentEnvironment();
+    cache_environment_current = study_m1::IsCacheEnvironmentCurrent(active_environment);
+    if (!cache_environment_current) {
+        ESP_LOGW(TAG, "M1 environment changed; persistent cache must be revoked");
+    }
+#endif
+    std::string credentials_error;
+    study_m1::DeviceConfig startup_config;
+    const bool startup_credentials_valid =
+        study_m1::LoadDeviceConfig(&startup_config, &credentials_error);
+    if (!startup_credentials_valid) {
+        ESP_LOGW(TAG, "M1 credentials unavailable; persistent cache must be revoked");
+    }
+    const bool persistent_state_trusted = cache_environment_current && startup_credentials_valid;
+
     std::string persistence_error;
     m1_store_ =
         study_m1::CreateEspNvsPartitionBlobStore("study_data", "study_m1", &persistence_error);
@@ -105,7 +122,10 @@ void StudyController::Initialize(StudyPageSink* sink) {
             ESP_LOGW(TAG, "M1 cache epoch restore failed: %s", persistence_error.c_str());
         } else {
             m1_cache_epoch_ = epoch;
-            m1_cache_trusted_ = epoch > 0;
+            m1_cache_trusted_ = epoch > 0 && persistent_state_trusted;
+            if (!persistent_state_trusted) {
+                m1_cache_epoch_ = 0;
+            }
             if (!persistence_error.empty()) {
                 ESP_LOGW(TAG, "%s", persistence_error.c_str());
             }
@@ -114,15 +134,30 @@ void StudyController::Initialize(StudyPageSink* sink) {
             // Fail closed after a corrupt/revoked epoch or an interrupted
             // cleanup: discard any carried-over outbox/cache before the worker
             // can use them, then keep the epoch absent for the next boot.
+            bool cleared = true;
             if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
                 ESP_LOGW(TAG, "M1 unusable cache epoch could not be revoked");
+                cleared = false;
             }
             if (!m1_events_.Clear()) {
                 ESP_LOGW(TAG, "M1 untrusted event outbox could not be cleared");
+                cleared = false;
             }
             if (!m1_page_cache_.Clear()) {
                 ESP_LOGW(TAG, "M1 untrusted page cache could not be cleared");
+                cleared = false;
             }
+#if CONFIG_STUDY_M1_ENV_SWITCH
+            if (cleared && !cache_environment_current) {
+                // Keep the previous marker when cleanup fails so the next boot
+                // retries the revocation instead of trusting stale state.
+                study_m1::SaveCacheEnvironment(active_environment);
+                ESP_LOGI(TAG, "M1 persistent cache reset for environment %.*s",
+                         static_cast<int>(
+                             study_m1::DeploymentEnvironmentName(active_environment).size()),
+                         study_m1::DeploymentEnvironmentName(active_environment).data());
+            }
+#endif
         }
     }
 #endif
@@ -231,9 +266,14 @@ void StudyController::M1PairingTaskEntry(void* arg) {
                 continue;
             }
             if (polled == 1) {
-                Settings settings("study_m1", true);
-                settings.SetString("device_id", device_id);
-                settings.SetString("device_token", device_token);
+                if (!study_m1::SaveCurrentEnvironmentCredentials(device_id, device_token, &error)) {
+                    ESP_LOGE(TAG, "M1 pairing credentials could not be saved: %s", error.c_str());
+                    if (controller->sink_ != nullptr) {
+                        controller->sink_->ShowStatus("pairing save failed");
+                    }
+                    recreate = true;
+                    break;
+                }
                 ESP_LOGI(TAG, "M1 pairing complete; credentials saved, restarting");
                 if (controller->sink_ != nullptr) {
                     controller->sink_->ShowStatus("binding complete");
@@ -789,11 +829,8 @@ bool StudyController::EstablishM1CacheEpoch(uint64_t cache_epoch) {
     return true;
 }
 
-void StudyController::ClearM1Authorization() {
-    Settings settings("study_m1", true);
-    settings.EraseKey("device_id");
-    settings.EraseKey("device_token");
-
+void StudyController::ResetM1Authorization() {
+    study_m1::ClearCurrentEnvironmentCredentials();
     m1_cache_trusted_ = false;
     m1_cache_epoch_ = 0;
     if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
@@ -817,6 +854,10 @@ void StudyController::ClearM1Authorization() {
     }
     m1_home_etag_.clear();
     ClearM1Page(false);
+}
+
+void StudyController::ClearM1Authorization() {
+    ResetM1Authorization();
     EnsureM1Pairing();
 }
 

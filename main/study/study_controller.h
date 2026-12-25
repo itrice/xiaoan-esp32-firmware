@@ -154,6 +154,7 @@ private:
     void EnsureM1ResumeQueued();
     bool LoadM1CachedPage(const std::string& page_id, M1PageResponseMetadata* metadata);
     bool EstablishM1CacheEpoch(uint64_t cache_epoch);
+    void ResetM1Authorization();
     void ClearM1Authorization();
     void ClearM1Page(bool clear_cache);
 #endif

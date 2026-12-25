@@ -121,6 +121,36 @@ void TestStudyModeLock() {
     Check(!ShouldKeepStudyModeLock(false, "completed"), "terminal status cannot create lock");
 }
 
+void TestDeploymentEnvironments() {
+    using study_m1::DeploymentEnvironment;
+
+    DeploymentEnvironment environment = DeploymentEnvironment::kProd;
+    Check(study_m1::ParseDeploymentEnvironment("dev", &environment) &&
+              environment == DeploymentEnvironment::kDev,
+          "dev environment parses");
+    Check(study_m1::ParseDeploymentEnvironment("prod", &environment) &&
+              environment == DeploymentEnvironment::kProd,
+          "prod environment parses");
+    Check(!study_m1::ParseDeploymentEnvironment("DEV", &environment),
+          "environment names are canonical and case-sensitive");
+    Check(!study_m1::ParseDeploymentEnvironment("staging", &environment),
+          "unknown environment is rejected");
+    Check(!study_m1::ParseDeploymentEnvironment("dev", nullptr),
+          "null environment output is rejected");
+    Check(study_m1::DeploymentEnvironmentName(DeploymentEnvironment::kDev) == "dev" &&
+              study_m1::DeploymentEnvironmentName(DeploymentEnvironment::kProd) == "prod",
+          "environment names are canonical");
+    Check(study_m1::DeploymentEnvironmentLabel(DeploymentEnvironment::kDev) == "DEV" &&
+              study_m1::DeploymentEnvironmentLabel(DeploymentEnvironment::kProd) == "PROD",
+          "environment labels are canonical");
+    Check(study_m1::CacheEnvironmentMatches("dev", DeploymentEnvironment::kDev) &&
+              !study_m1::CacheEnvironmentMatches("prod", DeploymentEnvironment::kDev),
+          "cache environment must match the active environment");
+    Check(!study_m1::CacheEnvironmentMatches("", DeploymentEnvironment::kProd) &&
+              !study_m1::CacheEnvironmentMatches("unknown", DeploymentEnvironment::kProd),
+          "missing or invalid cache environment fails closed");
+}
+
 void TestSha256() {
     Check(study_m1::Sha256Hex("") ==
               "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -441,6 +471,7 @@ int main() {
     TestOpaqueId();
     TestAgentUrls();
     TestStudyModeLock();
+    TestDeploymentEnvironments();
     TestSha256();
     TestPageClassification();
     TestEventQueue();

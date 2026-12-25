@@ -14,14 +14,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <string>
 
 /**
  * 7.5 inch 800x480 monochrome e-paper panel driven by UC8179.
  *
  * The study backend renders every page into a 1bpp frame, so this class does not
- * typeset content: it composites a small local status strip (timer, battery) on
- * top of the downloaded page and pushes the panel from a dedicated task, because
- * one full refresh blocks for roughly three seconds.
+ * typeset content: it composites a small local status strip (environment,
+ * timer, battery) on top of the downloaded page and pushes the panel from a
+ * dedicated task, because one full refresh blocks for roughly three seconds.
  *
  * Frame layout, matching the backend contract:
  *   - 800x480 pixels, 100 bytes per row, 480 rows, row major.
@@ -65,6 +66,8 @@ public:
     // Local status strip values; pass a negative value to hide an item.
     void SetBatteryLevel(int percent);
     void SetTimer(int64_t remaining_seconds, bool running) override;
+    // Test firmware only: shows the active deployment in the reserved strip.
+    void SetEnvironmentLabel(const char* label);
 
     // Enables region/status-strip partial refresh. A full refresh is forced for
     // every 6 partial updates so residual ink does not accumulate.
@@ -128,6 +131,7 @@ private:
     int battery_percent_ = -1;
     int64_t timer_seconds_ = -1;
     bool timer_running_ = false;
+    std::string environment_label_;
 
     bool initialized_ = false;
     bool have_displayed_frame_ = false;
