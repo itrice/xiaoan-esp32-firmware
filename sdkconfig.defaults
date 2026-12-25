@@ -12,6 +12,12 @@ CONFIG_HTTPD_MAX_URI_LEN=2048
 # Study pages validate response Content-Type, encoding and ETag headers.
 # ESP-IDF exposes saved response headers only when this option is enabled.
 CONFIG_ESP_HTTP_CLIENT_SAVE_RESPONSE_HEADERS=y
+# The learning-agent page response includes cache, ETag and M1 metadata
+# headers after the standard HTTP headers supplied by uvicorn. Keep enough
+# headroom that Content-Type and the M1 headers are not dropped, and allow the
+# full ETag token length accepted by the firmware metadata validator.
+CONFIG_ESP_HTTP_CLIENT_MAX_SAVED_RESPONSE_HEADERS=24
+CONFIG_ESP_HTTP_CLIENT_MAX_RESPONSE_HEADER_SIZE=512
 
 # Preserve the existing MQTT task stack size while allowing project overrides.
 CONFIG_MQTT_USE_CUSTOM_CONFIG=y

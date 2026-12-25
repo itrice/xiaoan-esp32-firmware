@@ -1419,7 +1419,13 @@ void StudyController::Handle(CommandMessage& message) {
                 }
                 break;
             }
-            if (!was_trusted || previous_epoch != message.value64) {
+            // Revoking an unavailable cache epoch must clear persistent
+            // offline data, but must not erase an ephemeral page such as the
+            // home dashboard that may have arrived before OTA activation.
+            const bool epoch_changed =
+                was_trusted &&
+                (message.value64 == 0 || previous_epoch != message.value64);
+            if (epoch_changed && !m1_page_id_.empty()) {
                 ClearM1Page(false);
             }
             break;
