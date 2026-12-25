@@ -12,6 +12,7 @@
 #include "text_glyph_payload.h"
 #include "websocket_protocol.h"
 #if CONFIG_STUDY_M1_CORE
+#include "study/m1_device_config.h"
 #include "study/study_controller.h"
 #endif
 

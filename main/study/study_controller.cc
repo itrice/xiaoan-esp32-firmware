@@ -1796,15 +1796,11 @@ std::string StudyController::DescribeStatus() {
     }
 
     if (pomodoro_running_) {
-        char buffer[48];
-        snprintf(buffer, sizeof(buffer), "，番茄钟剩余 %d 分 %d 秒", pomodoro_remaining_s_ / 60,
-                 pomodoro_remaining_s_ % 60);
-        text += buffer;
+        text += "，番茄钟剩余 " + std::to_string(pomodoro_remaining_s_ / 60) + " 分 " +
+                std::to_string(pomodoro_remaining_s_ % 60) + " 秒";
     } else if (pomodoro_paused_) {
-        char buffer[48];
-        snprintf(buffer, sizeof(buffer), "，番茄钟已暂停，剩余 %d 分 %d 秒",
-                 pomodoro_remaining_s_ / 60, pomodoro_remaining_s_ % 60);
-        text += buffer;
+        text += "，番茄钟已暂停，剩余 " + std::to_string(pomodoro_remaining_s_ / 60) + " 分 " +
+                std::to_string(pomodoro_remaining_s_ % 60) + " 秒";
     }
 
     if (!last_error_.empty()) {
