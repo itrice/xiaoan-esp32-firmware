@@ -20,6 +20,7 @@ constexpr uint64_t kMinimumTrustedUnixTime = 1577836800ULL;
 constexpr std::string_view kLearningPageLayoutVersion = "eink-learning-v3";
 
 bool IsOpaqueId(std::string_view value);
+bool IsMediaId(std::string_view value);
 std::string Sha256Hex(std::string_view data);
 bool ParseUtcIso8601(std::string_view value, uint64_t* unix_seconds);
 
@@ -27,6 +28,12 @@ bool ParseUtcIso8601(std::string_view value, uint64_t* unix_seconds);
 // A suffix such as "agent.example.evil" or a different scheme is rejected.
 bool IsAgentOriginUrl(std::string_view url, std::string_view agent_origin);
 bool IsAgentAudioUrl(std::string_view url, std::string_view agent_origin);
+bool IsAgentMediaUrl(std::string_view url, std::string_view agent_origin);
+
+// Active, paused, and awaiting-response statuses establish the local study
+// lock. Terminal and empty statuses never clear an existing lock: only the
+// explicit self.study.set_mode(false) / legacy stop command may unlock it.
+bool ShouldKeepStudyModeLock(bool current_locked, std::string_view status);
 
 enum class PageDisposition {
     kAccept,

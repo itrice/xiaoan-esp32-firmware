@@ -14,6 +14,16 @@ As a voice interaction entry, the XiaoZhi AI chatbot leverages the AI capabiliti
 
 <img src="docs/mcp-based-graph.jpg" alt="Control everything via MCP" width="320">
 
+## Xiaoan study-terminal customization
+
+This repository also carries the xiaoan study-terminal boards and M1 core implementation. The target board is `study-ai/study-s3-epaper75-simplex`; see [`docs/study-m1-core-flash-zh.md`](docs/study-m1-core-flash-zh.md) for build and flashing.
+
+- The terminal boots in chat mode. Starting Chinese, English, or math study stops music and the pomodoro timer and locks the terminal into study mode. Only an explicit study-exit request confirmed by the Agent unlocks it.
+- The lock persists in the `study_m1` NVS namespace across session completion, expiry, abort, reconnects, and reboots. `self.study.status` lets the Agent restore the persisted mode after a restart.
+- Shared music uses opaque, server-issued `media_id` values only. The device fetches `/device/v1/media/{media_id}` with `Device-Id` and `Authorization`; arbitrary URLs and file paths are rejected.
+- Pomodoro start, pause, resume, and stop are deterministic controls. Start/resume are rejected locally while study mode is locked.
+- The device and the Agent `m2-companion` profile enforce the same mode boundary independently.
+
 ## Recent Updates
 
 - The project now requires ESP-IDF v6.0.1 or later. [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) is the recommended SDK branch. ESP-IDF 5.x is no longer supported. The current matrix contains 171 variants; ESP32-S31 builds require IDF 6.1 or later.

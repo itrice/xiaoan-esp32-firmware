@@ -74,6 +74,7 @@ private:
             Settings settings("study_m1", true);
             settings.EraseKey("device_id");
             settings.EraseKey("device_token");
+            settings.EraseKey("mode_locked");
             display_.ShowStatus("pairing reset");
             vTaskDelay(pdMS_TO_TICKS(300));
             esp_restart();

@@ -4,6 +4,7 @@
 > `main/audio/`、`main/music/`、`main/notify/`、`main/study/`、
 > `main/boards/study-ai/`。
 > 实现对照：2026-12-17，固件 `0.1.0.202612172148`。
+> 现行更新（2026-12-18）：目标板增加聊天/学习模式持久锁、共享音乐 `media_id` 鉴权与番茄钟暂停/继续；本文旧 URL/旧工具描述仅用于非 M1 兼容板型，现行边界见下方 5.2.1。
 
 ## 1. 分层
 
@@ -71,7 +72,9 @@ idle → upgrading → idle/activating
 注意：
 
 - **学习模式不新增设备状态**。服务端会话状态在 `study_mode.py`，设备只有
-  `study_mode_active_` 标志用于按键路由与状态条。
+  `study_mode_active_` 标志用于按键路由、状态条与本地娱乐拦截；`CONFIG_STUDY_M1_CORE`
+  下该锁持久化到 `study_m1/mode_locked`，Agent 与学习后端完成确认后才解除，
+  完成、过期、中止、重连和设备重启都不解锁。
 - **安静待命也不新增设备状态**。`Application::sleep_mode_` 是原子布尔标志；
   服务端调用 `self.device.enter_sleep` 后设备回 `idle`、关闭音频通道、停止/清空
   播放与队列，但仍保持本地唤醒引擎运行。待命期间 BOOT/程序化聊天切换被抑制，
@@ -135,6 +138,27 @@ idle → upgrading → idle/activating
 不能放 `std::string`（会留下悬空指针）。
 
 ### 5.2 MCP 工具
+
+#### 5.2.1 `CONFIG_STUDY_M1_CORE` 当前工具
+
+| 工具 | 语义 | 约束 |
+|---|---|---|
+| `self.study.show_page` | 按 `page_id` 请求 Agent 页面并推屏 | 不接受 URL；`allow_partial` 仅用于允许局部刷新的听写提示 |
+| `self.study.play_dictation_audio` | 按 `audio_id` 请求 Agent 听写音频 | 只接受不透明 ID 与 `rate=normal` |
+| `self.study.status_text` | 状态条短文本 | 最长 32 |
+| `self.study.set_mode` | 写入/解除学习模式锁 | `active=true` 立即停止音乐和番茄钟；只有 `false` 可解锁 |
+| `self.study.status` | 返回“聊天模式/学习模式锁定中”与学习状态 | 非阻塞快照，供 Agent 重启/重连恢复模式 |
+| `self.pomodoro.start/pause/resume/stop` | 番茄钟确定性控制 | 学习锁期间拒绝 start/resume；pause 不改变剩余时间 |
+| `self.music.next` | 按不透明 `media_id` 播放共享音乐 | 只接受 `med_`+32 位小写十六进制；同源 `/device/v1/media/{id}` 且携带 `Device-Id`/`Authorization` |
+| `self.music.pause/resume/stop` | 暂停/继续/停止共享音乐 | 学习锁期间拒绝 resume；stop 不结束番茄钟 |
+
+设备启动默认聊天模式；NVS 中存在 `mode_locked=true` 时启动即保持学习锁。BOOT 在学习锁
+期间消费为学习按键，不打开通用聊天。共享音乐收到 401/403/404 等不可恢复响应会停止播放
+并清播放器凭据；临时网络错误、408/409/425/429 和 5xx 保留凭据并按 2 秒间隔重试。
+
+#### 5.2.2 旧兼容板型工具
+
+下表仅由非 `CONFIG_STUDY_M1_CORE` 兼容路径注册；目标 M1 板不再暴露任意 URL 工具。
 
 | 工具 | 语义 | 备注 |
 |---|---|---|
@@ -238,6 +262,7 @@ WebSocket）。
 静音待命链路已通过服务端闸门/实时假设备测试与 COM7 启动验证；真机仍需完成
 「小布，安静 → BOOT 无效 → 你好小布恢复」的完整语音闭环。
 
-番茄钟/音乐相关已通过固件编译与服务端假设备参数验证（`music_url`、`next/pause/
-resume/stop`）；编译通过不等于硬件验证。真机仍需确认音乐听感、背景音量、
-麦克风回授、语音打断后原曲恢复和 30 分钟以上连续循环。
+番茄钟/音乐相关已通过旧路径假设备参数验证；M1 模式锁、`media_id` 判定、
+`ShouldKeepStudyModeLock` 和分区测试已补充自动化覆盖，但仍需 ESP-IDF 目标构建与真机
+确认音乐听感、背景音量、麦克风回授、学习锁重启持久化、401/403/404 停播与 15 分钟以上
+连续运行。

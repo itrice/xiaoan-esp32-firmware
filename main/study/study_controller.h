@@ -6,9 +6,7 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
-#if CONFIG_STUDY_M1_CORE
 #include <atomic>
-#endif
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -45,6 +43,8 @@ public:
     void ToggleAnswer();
     void PlayCurrentAudio();
     void StartPomodoro(int minutes, std::string music_url = "", std::string music_title = "");
+    void PausePomodoro();
+    void ResumePomodoro();
     void StopPomodoro();
 
     // Dictation session (firmware side): fetch the queue, play each word's
@@ -66,7 +66,7 @@ public:
     // tool to call when the child asks to stop studying; without it the model
     // tends to speak the tool name instead ("self_study_stop{}").
     void StopStudyFromServer();
-    bool IsStudyModeActive() const { return study_mode_active_; }
+    bool IsStudyModeActive() const { return study_mode_active_.load(); }
     void ReportStudyKey(const std::string& command);
     // Coordinates the single hardware key with the server-driven M1 session.
     // Returns true when the press was consumed as a learning intent (or safely
@@ -94,6 +94,8 @@ private:
         kToggleAnswer,
         kPlayAudio,
         kStartPomodoro,
+        kPausePomodoro,
+        kResumePomodoro,
         kStopPomodoro,
         kPomodoroTick,
         kDictationStart,
@@ -140,6 +142,7 @@ private:
     void EnqueueText(Command command, const std::string& text, int value = 0);
     void ScheduleRetry();
     void CancelRetry();
+    void PersistStudyModeLock(bool active);
 #if CONFIG_STUDY_M1_CORE
     enum class M1KeyPhase : uint8_t {
         kIdle,
@@ -195,12 +198,15 @@ private:
     TaskHandle_t m1_pairing_task_ = nullptr;
 #endif
 
-    // True while the server owns a study session. Written from the MCP task,
-    // read from the button task; a plain bool is enough for a UI hint.
-    volatile bool study_mode_active_ = false;
+    // True from the moment study mode is entered until an explicit
+    // self.study.set_mode(false) / legacy stop command unlocks it. Completion,
+    // expiry, abort, reconnect, and terminal status text never clear this.
+    // Written from the MCP task and read from the button/worker tasks.
+    std::atomic<bool> study_mode_active_{false};
 
     int pomodoro_remaining_s_ = 0;
     bool pomodoro_running_ = false;
+    bool pomodoro_paused_ = false;
     std::string pending_music_url_;
     std::string pending_music_title_;
 

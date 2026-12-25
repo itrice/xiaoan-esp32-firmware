@@ -693,6 +693,18 @@ std::string StudyClient::M1AudioUrl(const std::string& audio_id, const std::stri
     return config.agent_origin + "/device/v1/audio/" + audio_id + "?rate=" + rate;
 }
 
+std::string StudyClient::M1MediaUrl(const std::string& media_id) const {
+    if (!study_m1::IsMediaId(media_id)) {
+        return {};
+    }
+    study_m1::DeviceConfig config;
+    std::string error;
+    if (!study_m1::LoadDeviceConfig(&config, &error)) {
+        return {};
+    }
+    return config.agent_origin + "/device/v1/media/" + media_id;
+}
+
 bool StudyClient::CreateM1PairingClaim(M1PairingClaim& out, std::string& error) {
     error.clear();
     out = {};
@@ -832,6 +844,7 @@ int StudyClient::FetchM1Page(const std::string&, const std::string&, uint8_t*,
 }
 
 std::string StudyClient::M1AudioUrl(const std::string&, const std::string&) const { return {}; }
+std::string StudyClient::M1MediaUrl(const std::string&) const { return {}; }
 bool StudyClient::CreateM1PairingClaim(M1PairingClaim&, std::string& error) {
     error = "M1 core is not enabled for this board";
     return false;

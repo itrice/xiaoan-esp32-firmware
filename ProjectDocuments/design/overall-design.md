@@ -3,6 +3,10 @@
 > **架构已更新**：旧 `xiaozhi-server` 已下线，本机/K3s 部署和补丁已删除。
 > 当前 M1 架构是 ESP32 → `xiaoan-agent` → `xiaoan-backend`；以
 > `docs/esp32-services_zh.md`、`xiaoan` 的产品开发指导及 M1 架构文档为准。
+> 2026-12-18 起，ESP32 目标板默认聊天模式并支持受控共享音乐/番茄钟；进入学习后由
+> Agent 与固件双重锁定，只有明确退出且学习后端确认后才解锁。共享音乐只使用 Agent
+> 签出的不透明 `media_id`，不再接受曲目 URL。现行约束见
+> `xiaoan/docs/decisions/ADR-0019`、`ADR-0020` 与 Agent `m2-companion` 实施说明。
 > 本文保留为旧版直连学习后端方案的历史记录，不得据此恢复旧服务。
 >
 > 历史范围：ESP32 学习终端（本仓库固件）+ 旧 xiaozhi-server + 学习后端。

@@ -61,6 +61,12 @@ INMP441 麦克风 + MAX98357A 功放。屏幕内容由学习后端渲染成 1bpp
 设备把学习动作注册成 MCP 工具，语音说“下一题”“看答案”“开始二十五分钟专注”
 时由大模型调用：
 
+> 当前受控 M1 目标板是 `study-ai/study-s3-epaper75-simplex`；本板保留为兼容/历史参考。
+> 当启用 `CONFIG_STUDY_M1_CORE` 时，学习模式由 Agent 的 `self.study.set_mode` 与本地 NVS
+> `study_m1/mode_locked` 共同维护：进入时立即停止音乐和番茄钟，完成/过期/中止/重连/重启
+> 都不解锁，只有明确退出且后端确认后才解除；`self.study.status` 用于状态恢复。
+> 共享音乐仅按不透明 `media_id` 播放，不接受任意 URL。
+
 | 工具 | 作用 |
 |---|---|
 | `self.study.next` / `self.study.prev` | 翻题 |
@@ -69,6 +75,8 @@ INMP441 麦克风 + MAX98357A 功放。屏幕内容由学习后端渲染成 1bpp
 | `self.study.status` | 查询当前题号与番茄钟 |
 | `self.study.reload` / `self.study.set_backend` | 重新拉队列 / 改后端地址（存 NVS） |
 | `self.pomodoro.start` / `self.pomodoro.stop` | 专注计时 |
+| `self.pomodoro.pause` / `self.pomodoro.resume` | 番茄钟暂停与继续 |
+| `self.study.set_mode` / `self.study.status` | M1 学习模式锁与状态恢复 |
 
 学习后端地址默认 `http://192.168.1.66:3000`，持久化在 NVS（`study/base_url`）。
 已按线上真实返回校准：队列字段是 `{id, index, hasPhoto, partCount, kp}`，页面接口

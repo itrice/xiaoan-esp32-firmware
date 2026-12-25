@@ -14,6 +14,16 @@
 
 <img src="docs/mcp-based-graph.jpg" alt="通过MCP控制万物" width="320">
 
+## 小安学习终端定制
+
+本仓库除上游小智固件外，还包含 xiaoan 学习终端板型与 M1 核心实现；目标板为 `study-ai/study-s3-epaper75-simplex`，刷写入口见 [`docs/study-m1-core-flash-zh.md`](docs/study-m1-core-flash-zh.md)。
+
+- ESP32 启动默认处于聊天模式；进入语文、英语或数学学习后立即停止音乐和番茄钟并进入学习模式，只有明确说出“结束学习/退出学习/停止学习/不学了”等命令且 Agent 确认后端会话结束后才解除；
+- 学习锁保存在 `study_m1` NVS，会话完成、过期、中止、断线重连和设备重启均不会自动解锁；`self.study.status` 供 Agent 重启后恢复状态；
+- 共享音乐只接受受控 Agent 签出的不透明 `media_id`，由设备携带 `Device-Id` 与 `Authorization` 请求 `/device/v1/media/{media_id}`；不接收任意 URL 或文件路径；
+- 番茄钟支持开始、暂停、继续和停止，学习锁期间拒绝启动或继续；
+- 学习模式下按键、音乐和番茄钟入口都在设备本地二次拦截，Agent 侧使用 `m2-companion` 受控实验档执行同一边界。
+
 ## 近期更新
 
 - 项目现在要求 ESP-IDF v6.0.1 或以上版本，推荐使用 [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) 分支。不再支持 ESP-IDF 5.x。当前矩阵包含 171 个变体，其中 ESP32-S31 变体需要 IDF 6.1 或以上版本。

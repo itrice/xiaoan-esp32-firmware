@@ -39,6 +39,10 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            if (StudyController::GetInstance().IsStudyModeActive()) {
+                StudyController::GetInstance().ReportStudyKey("下一个");
+                return;
+            }
             app.ToggleChatState();
         });
 

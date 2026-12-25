@@ -104,6 +104,9 @@ public:
     int FetchM1Home(const std::string& etag, uint8_t* frame, std::string& response_etag,
                     std::string& error);
     std::string M1AudioUrl(const std::string& audio_id, const std::string& rate) const;
+    // Authenticated shared-music proxy URL for an opaque media id. Empty when
+    // credentials are unavailable or the id is malformed.
+    std::string M1MediaUrl(const std::string& media_id) const;
 
     // Device-initiated, parent-approved pairing through the public Agent proxy.
     bool CreateM1PairingClaim(M1PairingClaim& out, std::string& error);
