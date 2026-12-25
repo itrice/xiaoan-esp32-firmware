@@ -5,6 +5,7 @@
 #include "codecs/no_audio_codec.h"
 #include "config.h"
 #include "display/epd_display/epd_display_75.h"
+#include "display/text_scale.h"
 #include "settings.h"
 #include "study/m1_device_config.h"
 #include "study/study_controller.h"
@@ -228,6 +229,16 @@ public:
 
     virtual Display* GetDisplay() override { return &display_; }
 
+protected:
+    void AddDisplayStatus(cJSON* screen) override {
+        cJSON_AddStringToObject(
+            screen,
+            "text_scale",
+            display_text::Name(display_text::Load())
+        );
+    }
+
+public:
     void OnNetworkConnected() override {
         if (!startup_home_pending_) {
             return;

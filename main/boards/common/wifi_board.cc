@@ -317,6 +317,7 @@ std::string WifiBoard::GetDeviceStatusJson() {
             cJSON_AddStringToObject(screen, "theme", theme->name().c_str());
         }
     }
+    AddDisplayStatus(screen);
     cJSON_AddItemToObject(root, "screen", screen);
 
     // Battery

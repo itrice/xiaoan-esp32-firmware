@@ -297,6 +297,20 @@ void StudyController::M1PairingTaskEntry(void* arg) {
 void StudyController::RegisterMcpTools() {
     auto& server = McpServer::GetInstance();
 
+    server.AddTool(
+        "self.screen.set_text_scale",
+        "Set the learning-page text size and refresh the current learning page.",
+        PropertyList({Property("text_scale", kPropertyTypeString).SetMaxLength(8)}),
+        [](const PropertyList& properties) -> ToolResult {
+            display_text::TextScale scale;
+            if (!display_text::Parse(
+                    properties["text_scale"].value<std::string>(), &scale)) {
+                return std::unexpected(std::string("invalid text_scale"));
+            }
+            StudyController::GetInstance().SetTextScaleFromServer(scale);
+            return std::string("ok");
+        });
+
 #if CONFIG_STUDY_M1_CORE
     server.AddTool("self.study.show_page", "Show the current opaque learning page.",
                    PropertyList({Property("page_id", kPropertyTypeString).SetMaxLength(128),
@@ -612,6 +626,10 @@ void StudyController::ResumePomodoro() {
 }
 
 void StudyController::StopPomodoro() { Enqueue(Command::kStopPomodoro); }
+
+void StudyController::SetTextScaleFromServer(display_text::TextScale scale) {
+    Enqueue(Command::kApplyTextScale, static_cast<int>(scale));
+}
 
 void StudyController::StartDictation(const std::string& subject, const std::string& scope) {
     {
@@ -1449,6 +1467,40 @@ void StudyController::Handle(CommandMessage& message) {
             break;
         }
 
+        case Command::kApplyTextScale: {
+            const auto scale = static_cast<display_text::TextScale>(value);
+            const bool scale_changed = display_text::Load() != scale;
+            if (scale_changed) {
+#if CONFIG_STUDY_M1_CORE
+                // The persistent page cache stores pixels, not the text scale.
+                // Drop it before persisting the new scale so an offline reboot
+                // cannot present an old-size frame as the newly selected size.
+                if (!m1_page_cache_.Clear()) {
+                    m1_cache_trusted_ = false;
+                    ESP_LOGW(TAG, "text scale changed but page cache could not be cleared");
+                    break;
+                }
+#endif
+                display_text::Store(scale);
+            }
+            bool refresh_queued = false;
+#if CONFIG_STUDY_M1_CORE
+            if (!m1_page_id_.empty()) {
+                m1_page_etag_.clear();
+                EnqueueText(Command::kM1ShowPage, m1_page_id_);
+                refresh_queued = true;
+            }
+#endif
+            if (!refresh_queued && !server_page_url_.empty()) {
+                server_page_etag_.clear();
+                EnqueueText(Command::kStudyShowPage, server_page_url_);
+                refresh_queued = true;
+            }
+            ESP_LOGI(TAG, "text scale set to %s%s", display_text::Name(scale),
+                     refresh_queued ? ", current page refresh queued" : "");
+            break;
+        }
+
 #if CONFIG_STUDY_M1_CORE
         case Command::kM1ApplyCacheEpoch: {
             const uint64_t previous_epoch = m1_cache_epoch_;
@@ -1517,7 +1569,8 @@ void StudyController::Handle(CommandMessage& message) {
             M1PageResponseMetadata response_metadata;
             std::string error;
             const int result = StudyClient::GetInstance().FetchM1Page(
-                page_id, conditional_etag, frame_, response_metadata, error);
+                page_id, conditional_etag, frame_, response_metadata, error,
+                display_text::Name(display_text::Load()));
             if (result == 1) {
                 const uint64_t now = CurrentUnixTimeSeconds();
                 const bool expiration_invalid =
