@@ -13,6 +13,8 @@ protected:
     NetworkEventCallback network_event_callback_ = nullptr;
 
     virtual std::string GetBoardJson() override;
+    // Optional board-specific screen metadata included in self.get_device_status.
+    virtual void AddDisplayStatus(cJSON* screen) { (void)screen; }
 
     /**
      * Handle network event (called from WiFi manager callbacks)

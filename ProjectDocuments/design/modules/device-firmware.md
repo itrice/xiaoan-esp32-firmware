@@ -132,6 +132,7 @@ idle → upgrading → idle/activating
 | `kStartPomodoro` / `kStopPomodoro` / `kPomodoroTick` | 番茄钟；开始时可带后端曲目 URL/标题，归零或停止时一并停乐；状态条每分钟（局刷）或 5 分钟（全刷）更新 |
 | `kStudyShowPage` | 服务端给定 URL → 拉 48,000 字节 → 刷屏（带 ETag/304） |
 | `kStudyStatusText` | 状态条短文本（`CN 3/25`、`M 2/5 A`），空串清除 |
+| `kApplyTextScale` | 校验并持久化五档字号；切换时清除旧字号页面缓存并刷新当前学习页 |
 | 听写本地命令（`kDictation*`） | 设备端听写会话；当前未注册为 MCP 工具 |
 
 命令消息用固定大小结构体过队列，`text` 内联 257 字节——队列按字节拷贝，
@@ -148,6 +149,7 @@ idle → upgrading → idle/activating
 | `self.study.status_text` | 状态条短文本 | 最长 32 |
 | `self.study.set_mode` | 写入/解除学习模式锁 | `active=true` 立即停止音乐和番茄钟；只有 `false` 可解锁 |
 | `self.study.status` | 返回“聊天模式/学习模式锁定中”与学习状态 | 非阻塞快照，供 Agent 重启/重连恢复模式 |
+| `self.screen.set_text_scale` | 设置五档学习页字号并刷新当前页 | 持久化到 `display/text_scale`；切换前清除旧字号页面缓存 |
 | `self.pomodoro.start/pause/resume/stop` | 番茄钟确定性控制 | 学习锁期间拒绝 start/resume；pause 不改变剩余时间 |
 | `self.music.next` | 按不透明 `media_id` 播放共享音乐 | 只接受 `med_`+32 位小写十六进制；同源 `/device/v1/media/{id}` 且携带 `Device-Id`/`Authorization` |
 | `self.music.pause/resume/stop` | 暂停/继续/停止共享音乐 | 学习锁期间拒绝 resume；stop 不结束番茄钟 |
@@ -179,20 +181,31 @@ idle → upgrading → idle/activating
 | `self.device.enter_sleep` | 进入静音待命：停通知/解码、清队列、关语音通道，保持本地唤醒 | 通用 MCP 工具；服务端静音闸门直接调用 |
 
 服务端看到的完整清单还包含通用工具（`self.get_device_status`、
-`self.audio_speaker.set_volume`、`self.device.enter_sleep` 等）。数量以启动时
+`self.audio_speaker.set_volume`、`self.device.enter_sleep` 等）；本板
+`self.get_device_status` 的 `screen` 对象增加 `text_scale`，音量允许 0%～100%。
+数量以启动时
 `LogToolInventory` 和实际 `tools/list` 为准；音乐相关新增 5 个 `self.music.*`
 工具。
+
+字号控制与持久缓存：
+
+- 合法值为 `xsmall / small / default / large / xlarge`，默认 `default`，保存在
+  NVS `display/text_scale`，重启后继续使用；
+- 字号变化时先清除 `study_data` 中的页面缓存，再保存新字号并重新请求当前页，
+  避免断网或异常重启后把旧字号帧当作新字号显示；
+- 页面请求通过 `?text_scale=` 交给 Agent/后端重渲染；后端缓存、ETag 均按字号隔离，
+  放不下时回退到可读字号或明确拒绝，不截断内容。
 
 ### 5.3 静音待命控制
 
 ```text
-服务端 ASR：「小布，安静」
+服务端 ASR：「小安，安静」
   → MCP self.device.enter_sleep {}
   → Application::EnterSleepMode()（Schedule 到主任务）
   → sleep_mode_ = true；回 idle；停止通知/解码并清上下行队列
   → CloseAudioChannel()；LOW_POWER；EnableWakeWordDetection(true)
 
-本地 MultiNet：「你好小布」
+本地 MultiNet：「你好小安」
   → HandleWakeWordDetectedEvent()
   → sleep_mode_ = false → BeginWakeWordInvoke() → 重连并开始聆听
 ```

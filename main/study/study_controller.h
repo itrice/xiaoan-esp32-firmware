@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "display/text_scale.h"
 #include "study_client.h"
 #include "study_page_sink.h"
 
@@ -46,6 +47,7 @@ public:
     void PausePomodoro();
     void ResumePomodoro();
     void StopPomodoro();
+    void SetTextScaleFromServer(display_text::TextScale scale);
 
     // Dictation session (firmware side): fetch the queue, play each word's
     // pre-generated OGG, advance on command.
@@ -104,6 +106,7 @@ private:
         kDictationStop,
         kStudyShowPage,
         kStudyStatusText,
+        kApplyTextScale,
 #if CONFIG_STUDY_M1_CORE
         kM1ShowPage,
         kM1ShowHome,

@@ -509,13 +509,19 @@ std::string StudyClient::DictationAudioUrl(const std::string& subject, int item_
 
 #if CONFIG_STUDY_M1_CORE
 int StudyClient::FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
-                             M1PageResponseMetadata& response_metadata, std::string& error) {
+                             M1PageResponseMetadata& response_metadata, std::string& error,
+                             const std::string& text_scale) {
     if (!study_m1::IsOpaqueId(page_id)) {
         error = "invalid page id";
         return -1;
     }
-    return FetchM1Frame("/device/v1/pages/" + page_id, etag, frame, nullptr, &response_metadata,
-                        true, error);
+    if (text_scale != "xsmall" && text_scale != "small" && text_scale != "default" &&
+        text_scale != "large" && text_scale != "xlarge") {
+        error = "invalid text scale";
+        return -1;
+    }
+    return FetchM1Frame("/device/v1/pages/" + page_id + "?text_scale=" + text_scale, etag, frame,
+                        nullptr, &response_metadata, true, error);
 }
 
 int StudyClient::FetchM1Home(const std::string& etag, uint8_t* frame, std::string& response_etag,
@@ -838,7 +844,8 @@ int StudyClient::PollM1PairingClaim(const M1PairingClaim& claim, std::string& de
 }
 #else
 int StudyClient::FetchM1Page(const std::string&, const std::string&, uint8_t*,
-                             M1PageResponseMetadata&, std::string& error) {
+                             M1PageResponseMetadata&, std::string& error,
+                             const std::string&) {
     error = "M1 core is not enabled for this board";
     return -1;
 }

@@ -1713,37 +1713,42 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 }
 
 void Application::EnterSleepMode() {
+    // Tool responses are queued on the same main loop as this callback. Defer
+    // closing the audio channel by one loop so the Agent receives the MCP
+    // acknowledgement before the WebSocket is torn down.
     Schedule([this]() {
-        if (sleep_mode_.exchange(true)) {
-            return;
-        }
+        Schedule([this]() {
+            if (sleep_mode_.exchange(true)) {
+                return;
+            }
 
-        ESP_LOGI(TAG, "Entering quiet sleep mode");
-        background_music_.Stop();
+            ESP_LOGI(TAG, "Entering quiet sleep mode");
+            background_music_.Stop();
 
-        // Stop any active notification first; its Stop path returns to idle.
-        if (GetDeviceState() == kDeviceStateNotifying) {
-            StopNotification();
-        }
+            // Stop any active notification first; its Stop path returns to idle.
+            if (GetDeviceState() == kDeviceStateNotifying) {
+                StopNotification();
+            }
 
-        // Leave speaking/listening/connecting without introducing a new state.
-        // The idle handler disables uplink processing and arms the local wake
-        // detector for the configured wake phrase.
-        SetDeviceState(kDeviceStateIdle);
-        audio_service_.EnableVoiceProcessing(false);
-        audio_service_.ResetDecoder();
-        while (audio_service_.PopPacketFromSendQueue()) {
-            // Discard uplink audio from the interrupted conversation.
-        }
+            // Leave speaking/listening/connecting without introducing a new state.
+            // The idle handler disables uplink processing and arms the local wake
+            // detector for the configured wake phrase.
+            SetDeviceState(kDeviceStateIdle);
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.ResetDecoder();
+            while (audio_service_.PopPacketFromSendQueue()) {
+                // Discard uplink audio from the interrupted conversation.
+            }
 
-        // Closing the server channel also resets the server-side session so no
-        // delayed answer can keep arriving while the device is resting.
-        if (protocol_ && protocol_->IsAudioChannelOpened()) {
-            protocol_->CloseAudioChannel();
-        }
+            // Closing the server channel also resets the server-side session so no
+            // delayed answer can keep arriving while the device is resting.
+            if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                protocol_->CloseAudioChannel();
+            }
 
-        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
-        audio_service_.EnableWakeWordDetection(true);
+            Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+            audio_service_.EnableWakeWordDetection(true);
+        });
     });
 }
 
