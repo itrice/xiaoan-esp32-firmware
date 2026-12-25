@@ -404,6 +404,20 @@ bool IsOpaqueId(std::string_view value) {
     });
 }
 
+bool IsMediaId(std::string_view value) {
+    constexpr std::string_view kPrefix = "med_";
+    constexpr size_t kHexLength = 32;
+    if (value.size() != kPrefix.size() + kHexLength ||
+        value.substr(0, kPrefix.size()) != kPrefix) {
+        return false;
+    }
+    return std::all_of(value.begin() + static_cast<std::ptrdiff_t>(kPrefix.size()), value.end(),
+                       [](char character) {
+                           return (character >= '0' && character <= '9') ||
+                                  (character >= 'a' && character <= 'f');
+                       });
+}
+
 std::string Sha256Hex(std::string_view data) {
     const std::string raw = Sha256Raw(data);
     std::ostringstream stream;
@@ -525,6 +539,25 @@ bool IsAgentAudioUrl(std::string_view url, std::string_view agent_origin) {
     }
     return url.substr(query) == "?rate=normal" &&
            IsOpaqueId(url.substr(prefix.size(), query - prefix.size()));
+}
+
+bool IsAgentMediaUrl(std::string_view url, std::string_view agent_origin) {
+    agent_origin = TrimOrigin(agent_origin);
+    if (!IsAgentOriginUrl(url, agent_origin)) {
+        return false;
+    }
+    const std::string prefix = std::string(agent_origin) + "/device/v1/media/";
+    if (url.size() <= prefix.size() || url.substr(0, prefix.size()) != prefix) {
+        return false;
+    }
+    return IsMediaId(url.substr(prefix.size()));
+}
+
+bool ShouldKeepStudyModeLock(bool current_locked, std::string_view status) {
+    if (status == "paused" || status == "awaiting_response" || status == "active") {
+        return true;
+    }
+    return current_locked;
 }
 
 PageDisposition ClassifyPageResponse(int status, int64_t content_length,

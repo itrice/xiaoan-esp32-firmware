@@ -1400,21 +1400,65 @@ void Application::PlayNotificationUrl(const std::string& audio_url) {
 }
 
 bool Application::PlayBackgroundMusic(const std::string& url, const std::string& title) {
+#if CONFIG_STUDY_M1_CORE
+    (void)url;
+    (void)title;
+    return false;
+#else
     return background_music_.Play(url, title);
+#endif
+}
+
+bool Application::PlayControlledBackgroundMusic(const std::string& media_id,
+                                                const std::string& title) {
+#if CONFIG_STUDY_M1_CORE
+    if (StudyController::GetInstance().IsStudyModeActive()) {
+        return false;
+    }
+    if (!study_m1::IsMediaId(media_id)) {
+        return false;
+    }
+    study_m1::DeviceConfig config;
+    std::string error;
+    if (!study_m1::LoadDeviceConfig(&config, &error)) {
+        ESP_LOGW(TAG, "controlled music rejected: %s", error.c_str());
+        return false;
+    }
+    const std::string url = StudyClient::GetInstance().M1MediaUrl(media_id);
+    if (url.empty() || !study_m1::IsAgentMediaUrl(url, config.agent_origin)) {
+        ESP_LOGW(TAG, "controlled music URL is outside the allowed Agent media route");
+        return false;
+    }
+    return background_music_.PlayWithAuth(url, title, config.device_id,
+                                          "Bearer " + config.device_token);
+#else
+    (void)media_id;
+    (void)title;
+    return false;
+#endif
 }
 
 void Application::StopBackgroundMusic() { background_music_.Stop(); }
 
 void Application::PauseBackgroundMusic() { background_music_.Pause(); }
 
-void Application::ResumeBackgroundMusic() { background_music_.Resume(); }
+void Application::ResumeBackgroundMusic() {
+#if CONFIG_STUDY_M1_CORE
+    if (StudyController::GetInstance().IsStudyModeActive()) {
+        return;
+    }
+#endif
+    background_music_.Resume();
+}
 
 std::string Application::DescribeBackgroundMusic() const {
     const auto status = background_music_.GetStatus();
     cJSON* root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "state", status.state.c_str());
     cJSON_AddStringToObject(root, "title", status.title.c_str());
+#if !CONFIG_STUDY_M1_CORE
     cJSON_AddStringToObject(root, "url", status.url.c_str());
+#endif
     cJSON_AddStringToObject(root, "error", status.error.c_str());
     CJsonStringUniquePtr json(cJSON_PrintUnformatted(root));
     cJSON_Delete(root);

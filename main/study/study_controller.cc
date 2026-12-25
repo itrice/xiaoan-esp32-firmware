@@ -59,6 +59,12 @@ void StudyController::Initialize(StudyPageSink* sink) {
         return;
     }
     sink_ = sink;
+#if CONFIG_STUDY_M1_CORE
+    {
+        Settings settings("study_m1", false);
+        study_mode_active_.store(settings.GetBool("mode_locked", false));
+    }
+#endif
 
     frame_ = static_cast<uint8_t*>(
         heap_caps_malloc(StudyClient::kPageBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -292,9 +298,13 @@ void StudyController::RegisterMcpTools() {
                            properties["active"].value<bool>());
                        return std::string("ok");
                    });
-    return;
-#endif
-
+    server.AddTool("self.study.status",
+                   "Report the current terminal interaction mode and local study state.",
+                   PropertyList(),
+                   [](const PropertyList&) -> ToolResult {
+                       return StudyController::GetInstance().DescribeStatus();
+                   });
+#else
     server.AddTool("self.study.next", "Show the next item on the e-paper display.", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().Next();
@@ -395,6 +405,23 @@ void StudyController::RegisterMcpTools() {
                        return std::string("ok");
                    });
 
+    // Dictation progression belongs to the active gateway/session layer.
+#endif
+
+#if CONFIG_STUDY_M1_CORE
+    server.AddTool("self.pomodoro.start", "Start a focus timer.",
+                   PropertyList({Property("minutes", kPropertyTypeInteger, 15, 1,
+                                          kPomodoroMaxMinutes)}),
+                   [](const PropertyList& properties) -> ToolResult {
+                       if (StudyController::GetInstance().IsStudyModeActive()) {
+                           return std::unexpected(std::string("study mode is active"));
+                       }
+                       const int minutes = properties["minutes"].value<int>();
+                       StudyController::GetInstance().StartPomodoro(minutes);
+                       Application::GetInstance().FinishVoiceCommand();
+                       return std::string("started");
+                   });
+#else
     server.AddTool(
         "self.pomodoro.start",
         "Start a focus timer. The backend may select a looping Ogg background track.",
@@ -403,6 +430,9 @@ void StudyController::RegisterMcpTools() {
              Property("music_url", kPropertyTypeString, std::string{}).SetMaxLength(512),
              Property("music_title", kPropertyTypeString, std::string{}).SetMaxLength(64)}),
         [](const PropertyList& properties) -> ToolResult {
+            if (StudyController::GetInstance().IsStudyModeActive()) {
+                return std::unexpected(std::string("study mode is active"));
+            }
             const int minutes = properties["minutes"].value<int>();
             const std::string music_url = properties["music_url"].value<std::string>();
             const std::string music_title = properties["music_title"].value<std::string>();
@@ -410,19 +440,62 @@ void StudyController::RegisterMcpTools() {
             Application::GetInstance().FinishVoiceCommand();
             return std::string("started");
         });
+#endif
 
-    server.AddTool("self.pomodoro.stop", "Stop the focus timer.", PropertyList(),
+    server.AddTool("self.pomodoro.pause",
+                   "Pause the focus timer while preserving its remaining local time.",
+                   PropertyList(), [](const PropertyList&) -> ToolResult {
+                       StudyController::GetInstance().PausePomodoro();
+                       Application::GetInstance().FinishVoiceCommand();
+                       return std::string("paused");
+                   });
+
+    server.AddTool("self.pomodoro.resume", "Resume a paused focus timer.", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
+                       if (StudyController::GetInstance().IsStudyModeActive()) {
+                           return std::unexpected(std::string("study mode is active"));
+                       }
+                       StudyController::GetInstance().ResumePomodoro();
+                       Application::GetInstance().FinishVoiceCommand();
+                       return std::string("resumed");
+                   });
+
+    server.AddTool("self.pomodoro.stop", "Stop the focus timer and background music.",
+                   PropertyList(), [](const PropertyList&) -> ToolResult {
                        StudyController::GetInstance().StopPomodoro();
                        Application::GetInstance().FinishVoiceCommand();
                        return std::string("stopped");
                    });
 
+#if CONFIG_STUDY_M1_CORE
+    server.AddTool(
+        "self.music.next", "Play a server-selected opaque OGG/Opus media id.",
+        PropertyList({Property("media_id", kPropertyTypeString).SetMaxLength(36),
+                      Property("title", kPropertyTypeString, std::string{}).SetMaxLength(64)}),
+        [](const PropertyList& properties) -> ToolResult {
+            if (StudyController::GetInstance().IsStudyModeActive()) {
+                return std::unexpected(std::string("study mode is active"));
+            }
+            const std::string media_id = properties["media_id"].value<std::string>();
+            const std::string title = properties["title"].value<std::string>();
+            if (!study_m1::IsMediaId(media_id)) {
+                return std::unexpected(std::string("invalid media_id"));
+            }
+            if (!Application::GetInstance().PlayControlledBackgroundMusic(media_id, title)) {
+                return std::unexpected(std::string("shared music unavailable"));
+            }
+            Application::GetInstance().FinishVoiceCommand();
+            return std::string("playing");
+        });
+#else
     server.AddTool(
         "self.music.next", "Switch the pomodoro background loop to the backend-selected Ogg URL.",
         PropertyList({Property("url", kPropertyTypeString).SetMaxLength(512),
                       Property("title", kPropertyTypeString, std::string{}).SetMaxLength(64)}),
         [](const PropertyList& properties) -> ToolResult {
+            if (StudyController::GetInstance().IsStudyModeActive()) {
+                return std::unexpected(std::string("study mode is active"));
+            }
             const std::string url = properties["url"].value<std::string>();
             const std::string title = properties["title"].value<std::string>();
             if (!Application::GetInstance().PlayBackgroundMusic(url, title)) {
@@ -431,8 +504,10 @@ void StudyController::RegisterMcpTools() {
             Application::GetInstance().FinishVoiceCommand();
             return std::string("playing");
         });
+#endif
 
-    server.AddTool("self.music.stop", "Stop background music while keeping the timer running.",
+    server.AddTool("self.music.stop",
+                   "Stop background music while keeping the timer running.",
                    PropertyList(), [](const PropertyList&) -> ToolResult {
                        Application::GetInstance().StopBackgroundMusic();
                        Application::GetInstance().FinishVoiceCommand();
@@ -448,6 +523,9 @@ void StudyController::RegisterMcpTools() {
 
     server.AddTool("self.music.resume", "Resume paused background music.", PropertyList(),
                    [](const PropertyList&) -> ToolResult {
+                       if (StudyController::GetInstance().IsStudyModeActive()) {
+                           return std::unexpected(std::string("study mode is active"));
+                       }
                        Application::GetInstance().ResumeBackgroundMusic();
                        Application::GetInstance().FinishVoiceCommand();
                        return std::string("resumed");
@@ -460,8 +538,6 @@ void StudyController::RegisterMcpTools() {
                        Application::GetInstance().FinishVoiceCommand();
                        return status;
                    });
-
-    // Dictation progression belongs to the active gateway/session layer.
 }
 
 void StudyController::RequestQueueReload() { Enqueue(Command::kReloadQueue); }
@@ -475,12 +551,24 @@ void StudyController::ToggleAnswer() { Enqueue(Command::kToggleAnswer); }
 void StudyController::PlayCurrentAudio() { Enqueue(Command::kPlayAudio); }
 
 void StudyController::StartPomodoro(int minutes, std::string music_url, std::string music_title) {
+    if (IsStudyModeActive()) {
+        return;
+    }
     {
         std::lock_guard<std::mutex> guard(mutex_);
         pending_music_url_ = std::move(music_url);
         pending_music_title_ = std::move(music_title);
     }
     Enqueue(Command::kStartPomodoro, minutes);
+}
+
+void StudyController::PausePomodoro() { Enqueue(Command::kPausePomodoro); }
+
+void StudyController::ResumePomodoro() {
+    if (IsStudyModeActive()) {
+        return;
+    }
+    Enqueue(Command::kResumePomodoro);
 }
 
 void StudyController::StopPomodoro() { Enqueue(Command::kStopPomodoro); }
@@ -543,7 +631,16 @@ void StudyController::ShowStatusFromServer(const std::string& text) {
 }
 
 void StudyController::SetStudyModeFromServer(bool active) {
-    study_mode_active_ = active;
+    const bool changed = study_mode_active_.exchange(active) != active;
+    if (changed) {
+        PersistStudyModeLock(active);
+    }
+    if (active) {
+        // Entering study is a hard boundary: stop both entertainment paths
+        // immediately, even if a preceding MCP stop call was lost or delayed.
+        Application::GetInstance().StopBackgroundMusic();
+        StopPomodoro();
+    }
 #if CONFIG_STUDY_M1_CORE
     if (!active) {
         m1_key_enabled_.store(false);
@@ -572,21 +669,29 @@ void StudyController::SetM1KeyStateFromStatus(const std::string& status) {
     // dictation while math pages leave it false.
     m1_key_dictation_.store(false);
     if (status == "paused") {
+        if (!study_mode_active_.load()) {
+            SetStudyModeFromServer(true);
+        }
         m1_key_phase_.store(M1KeyPhase::kPaused);
         m1_key_enabled_.store(true);
         m1_connection_attached_.store(true);
-        study_mode_active_ = true;
     } else if (status == "awaiting_response" || status == "active") {
+        if (!study_mode_active_.load()) {
+            SetStudyModeFromServer(true);
+        }
         m1_key_phase_.store(M1KeyPhase::kAwaitingResponse);
         m1_key_enabled_.store(true);
         m1_connection_attached_.store(true);
-        study_mode_active_ = true;
     } else if (status == "completed" || status == "abandoned" || status == "expired" ||
                status.empty()) {
+        // Terminal session status only detaches the current M1 presentation.
+        // The interaction-mode lock survives completion, expiry, abort, and
+        // reconnect until the server sends an explicit set_mode(false).
+        study_mode_active_.store(
+            study_m1::ShouldKeepStudyModeLock(study_mode_active_.load(), status));
         m1_key_phase_.store(M1KeyPhase::kIdle);
         m1_key_enabled_.store(false);
         m1_connection_attached_.store(false);
-        study_mode_active_ = false;
         std::lock_guard<std::mutex> guard(mutex_);
         m1_backend_session_id_.clear();
     }
@@ -704,7 +809,8 @@ void StudyController::ClearM1Authorization() {
     m1_key_dictation_.store(false);
     m1_key_phase_.store(M1KeyPhase::kIdle);
     m1_connection_attached_.store(false);
-    study_mode_active_ = false;
+    study_mode_active_.store(false);
+    PersistStudyModeLock(false);
     {
         std::lock_guard<std::mutex> guard(mutex_);
         m1_backend_session_id_.clear();
@@ -732,17 +838,20 @@ void StudyController::ClearM1Page(bool clear_cache) {
 
 bool StudyController::HandleM1Key() {
 #if CONFIG_STUDY_M1_CORE
-    if (!m1_key_enabled_.load()) {
+    if (!study_mode_active_.load() && !m1_key_enabled_.load()) {
         return false;
     }
-    const M1KeyPhase phase = m1_key_phase_.load();
-    if (phase == M1KeyPhase::kPaused) {
-        ReportStudyKey("resume_session");
-    } else if (phase == M1KeyPhase::kAwaitingResponse && m1_key_dictation_.load()) {
-        ReportStudyKey("request_audio_replay");
+    if (m1_key_enabled_.load()) {
+        const M1KeyPhase phase = m1_key_phase_.load();
+        if (phase == M1KeyPhase::kPaused) {
+            ReportStudyKey("resume_session");
+        } else if (phase == M1KeyPhase::kAwaitingResponse && m1_key_dictation_.load()) {
+            ReportStudyKey("request_audio_replay");
+        }
     }
     // An active math task has no single-key action in the M1 contract. Consume
-    // the click instead of accidentally opening a generic chat channel.
+    // the click while locked instead of accidentally opening a generic chat
+    // channel. A completed/expired session still stays in this lock state.
     return true;
 #else
     return false;
@@ -856,10 +965,16 @@ void StudyController::WorkerLoop() {
 
 void StudyController::PomodoroTickEntry(void* arg) {
     auto* self = static_cast<StudyController*>(arg);
+    if (self->IsStudyModeActive()) {
+        // Retry the stop command even if the MCP task's command was dropped by
+        // a full queue, so a timer cannot keep firing without decrementing.
+        self->Enqueue(Command::kStopPomodoro);
+        return;
+    }
     bool enqueue = false;
     {
         std::lock_guard<std::mutex> guard(self->mutex_);
-        if (!self->pomodoro_running_) {
+        if (!self->pomodoro_running_ || self->pomodoro_paused_) {
             return;
         }
         if (self->pomodoro_remaining_s_ > 0) {
@@ -896,6 +1011,15 @@ void StudyController::CancelRetry() {
         esp_timer_stop(retry_timer_);
     }
     retry_count_ = 0;
+}
+
+void StudyController::PersistStudyModeLock(bool active) {
+#if CONFIG_STUDY_M1_CORE
+    Settings settings("study_m1", true);
+    settings.SetBool("mode_locked", active);
+#else
+    (void)active;
+#endif
 }
 
 const StudyItem* StudyController::CurrentItemLocked() const {
@@ -989,6 +1113,25 @@ void StudyController::Handle(CommandMessage& message) {
         }
 
         case Command::kStartPomodoro: {
+            if (IsStudyModeActive()) {
+                {
+                    std::lock_guard<std::mutex> guard(mutex_);
+                    pending_music_url_.clear();
+                    pending_music_title_.clear();
+                    pomodoro_running_ = false;
+                    pomodoro_paused_ = false;
+                    pomodoro_remaining_s_ = 0;
+                }
+                if (pomodoro_timer_ != nullptr) {
+                    esp_timer_stop(pomodoro_timer_);
+                }
+                Application::GetInstance().StopBackgroundMusic();
+                if (sink_ != nullptr) {
+                    sink_->SetTimer(-1, false);
+                }
+                ESP_LOGW(TAG, "pomodoro start ignored in study mode");
+                break;
+            }
             int minutes = value;
             std::string music_url;
             std::string music_title;
@@ -1002,13 +1145,14 @@ void StudyController::Handle(CommandMessage& message) {
                 std::lock_guard<std::mutex> guard(mutex_);
                 pomodoro_remaining_s_ = minutes * 60;
                 pomodoro_running_ = true;
+                pomodoro_paused_ = false;
                 music_url = pending_music_url_;
                 music_title = pending_music_title_;
+                pending_music_url_.clear();
+                pending_music_title_.clear();
             }
             if (!music_url.empty()) {
                 Application::GetInstance().PlayBackgroundMusic(music_url, music_title);
-            } else {
-                Application::GetInstance().StopBackgroundMusic();
             }
             if (pomodoro_timer_ != nullptr) {
                 esp_timer_stop(pomodoro_timer_);
@@ -1021,10 +1165,62 @@ void StudyController::Handle(CommandMessage& message) {
             break;
         }
 
+        case Command::kPausePomodoro: {
+            int remaining = 0;
+            bool paused = false;
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                if (pomodoro_running_ && pomodoro_remaining_s_ > 0) {
+                    pomodoro_running_ = false;
+                    pomodoro_paused_ = true;
+                    remaining = pomodoro_remaining_s_;
+                    paused = true;
+                }
+            }
+            if (!paused) {
+                break;
+            }
+            if (pomodoro_timer_ != nullptr) {
+                esp_timer_stop(pomodoro_timer_);
+            }
+            if (sink_ != nullptr) {
+                sink_->SetTimer(remaining, false);
+            }
+            ESP_LOGI(TAG, "pomodoro paused");
+            break;
+        }
+
+        case Command::kResumePomodoro: {
+            int remaining = 0;
+            bool resumed = false;
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                if (!IsStudyModeActive() && pomodoro_paused_ && pomodoro_remaining_s_ > 0) {
+                    pomodoro_paused_ = false;
+                    pomodoro_running_ = true;
+                    remaining = pomodoro_remaining_s_;
+                    resumed = true;
+                }
+            }
+            if (!resumed) {
+                break;
+            }
+            if (pomodoro_timer_ != nullptr) {
+                esp_timer_stop(pomodoro_timer_);
+                esp_timer_start_periodic(pomodoro_timer_, kPomodoroTickUs);
+            }
+            if (sink_ != nullptr) {
+                sink_->SetTimer(remaining, true);
+            }
+            ESP_LOGI(TAG, "pomodoro resumed");
+            break;
+        }
+
         case Command::kStopPomodoro: {
             {
                 std::lock_guard<std::mutex> guard(mutex_);
                 pomodoro_running_ = false;
+                pomodoro_paused_ = false;
                 pomodoro_remaining_s_ = 0;
             }
             if (pomodoro_timer_ != nullptr) {
@@ -1039,13 +1235,36 @@ void StudyController::Handle(CommandMessage& message) {
         }
 
         case Command::kPomodoroTick: {
+            if (IsStudyModeActive()) {
+                {
+                    std::lock_guard<std::mutex> guard(mutex_);
+                    pomodoro_running_ = false;
+                    pomodoro_paused_ = false;
+                    pomodoro_remaining_s_ = 0;
+                }
+                if (pomodoro_timer_ != nullptr) {
+                    esp_timer_stop(pomodoro_timer_);
+                }
+                Application::GetInstance().StopBackgroundMusic();
+                if (sink_ != nullptr) {
+                    sink_->SetTimer(-1, false);
+                }
+                ESP_LOGW(TAG, "pomodoro tick stopped in study mode");
+                break;
+            }
             int remaining = 0;
+            bool paused = false;
             {
                 std::lock_guard<std::mutex> guard(mutex_);
                 remaining = pomodoro_remaining_s_;
+                paused = pomodoro_paused_;
                 if (remaining == 0) {
                     pomodoro_running_ = false;
+                    pomodoro_paused_ = false;
                 }
+            }
+            if (paused) {
+                break;
             }
             if (remaining == 0) {
                 if (pomodoro_timer_ != nullptr) {
@@ -1550,11 +1769,20 @@ std::string StudyController::DescribeStatus() {
     std::lock_guard<std::mutex> guard(mutex_);
 
     std::string text;
+#if CONFIG_STUDY_M1_CORE
+    text = study_mode_active_.load() ? "学习模式锁定中" : "聊天模式";
+#endif
     if (queue_.items.empty()) {
-        text = "学习内容还没有加载";
+        if (!text.empty()) {
+            text += "；";
+        }
+        text += "学习内容还没有加载";
     } else {
-        text = "当前第 " + std::to_string(index_ + 1) + "/" + std::to_string(queue_.items.size()) +
-               " 项";
+        if (!text.empty()) {
+            text += "；";
+        }
+        text += "当前第 " + std::to_string(index_ + 1) + "/" +
+                std::to_string(queue_.items.size()) + " 项";
         const StudyItem* item = CurrentItemLocked();
         if (item != nullptr) {
             if (!item->subject.empty()) {
@@ -1571,6 +1799,11 @@ std::string StudyController::DescribeStatus() {
         char buffer[48];
         snprintf(buffer, sizeof(buffer), "，番茄钟剩余 %d 分 %d 秒", pomodoro_remaining_s_ / 60,
                  pomodoro_remaining_s_ % 60);
+        text += buffer;
+    } else if (pomodoro_paused_) {
+        char buffer[48];
+        snprintf(buffer, sizeof(buffer), "，番茄钟已暂停，剩余 %d 分 %d 秒",
+                 pomodoro_remaining_s_ / 60, pomodoro_remaining_s_ % 60);
         text += buffer;
     }
 

@@ -23,6 +23,8 @@ public:
     ~BackgroundMusicPlayer();
 
     bool Play(std::string url, std::string title);
+    bool PlayWithAuth(std::string url, std::string title, std::string device_id,
+                      std::string authorization);
     void Stop();
     void Pause();
     void Resume();
@@ -47,6 +49,8 @@ private:
     std::condition_variable cv_;
     std::string url_;
     std::string title_;
+    std::string device_id_;
+    std::string authorization_;
     std::string error_;
     uint32_t token_ = 0;
     uint32_t playback_id_ = 0;
@@ -60,6 +64,8 @@ private:
     static void WorkerEntry(void* arg);
     void WorkerTask(uint32_t token, uint32_t playback_id);
     bool IsCurrent(uint32_t token) const;
+    bool Start(std::string url, std::string title, std::string device_id,
+               std::string authorization);
 };
 
 #endif  // BACKGROUND_MUSIC_PLAYER_H_

@@ -213,6 +213,23 @@ issues：
 
 ---
 
+## 2026-12-18 聊天/学习模式隔离与共享音乐
+
+- 目标板启动默认聊天模式；进入学习后固件持久化 `study_m1/mode_locked=true`，
+  立即停止背景音乐和番茄钟，BOOT、音乐恢复、番茄钟启动/继续在本地拒绝。
+- 学习会话完成、过期、中止、断线重连和设备重启都不解锁；只有 Agent 在学习后端
+  确认结束后发送 `self.study.set_mode {active:false}` 才解除。配网重置会清除锁。
+- 新增 `self.study.status` 供 Agent 重启/重连恢复模式；状态未确认前 Agent 对文本
+  与共享媒体 HTTP fail-closed。
+- 共享音乐只接受 `self.music.next {media_id,title}`，设备携带 `Device-Id` 与
+  `Authorization` 请求同源 `/device/v1/media/{media_id}`；不接收路径/任意 URL，
+  收到 401/403/404 等不可恢复响应时停止并清除播放器凭据。
+- 番茄钟新增暂停/继续，暂停保留剩余时间；共享音乐与计时器在学习锁期间都不可恢复。
+- 验证：固件 Python 分区/契约测试与 Agent 自动化测试通过；ESP-IDF 目标构建和真机
+  播放、重启持久化、401/403/404 停播、15 分钟 soak 仍待验收。
+
+---
+
 ## 待真机确认的已知项（非新问题）
 
 | 项 | 说明 |

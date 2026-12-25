@@ -1,8 +1,10 @@
 #include "background_music_player.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <memory>
+#include <utility>
 
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
@@ -24,6 +26,13 @@ bool IsSupportedUrl(const std::string& url) {
     return url.size() <= 512 &&
            (url.compare(0, 7, "http://") == 0 || url.compare(0, 8, "https://") == 0);
 }
+
+bool IsSafeHeaderValue(const std::string& value) {
+    return !value.empty() && value.size() <= 1100 &&
+           std::all_of(value.begin(), value.end(), [](unsigned char character) {
+               return character >= 0x20 && character < 0x7f;
+           });
+}
 }  // namespace
 
 BackgroundMusicPlayer::BackgroundMusicPlayer(AudioService& audio_service)
@@ -32,7 +41,24 @@ BackgroundMusicPlayer::BackgroundMusicPlayer(AudioService& audio_service)
 BackgroundMusicPlayer::~BackgroundMusicPlayer() { Stop(); }
 
 bool BackgroundMusicPlayer::Play(std::string url, std::string title) {
+    return Start(std::move(url), std::move(title), {}, {});
+}
+
+bool BackgroundMusicPlayer::PlayWithAuth(std::string url, std::string title,
+                                         std::string device_id,
+                                         std::string authorization) {
+    return Start(std::move(url), std::move(title), std::move(device_id),
+                 std::move(authorization));
+}
+
+bool BackgroundMusicPlayer::Start(std::string url, std::string title, std::string device_id,
+                                  std::string authorization) {
     if (!IsSupportedUrl(url)) {
+        return false;
+    }
+    if (device_id.empty() != authorization.empty() ||
+        (!device_id.empty() &&
+         (!IsSafeHeaderValue(device_id) || !IsSafeHeaderValue(authorization)))) {
         return false;
     }
 
@@ -52,6 +78,8 @@ bool BackgroundMusicPlayer::Play(std::string url, std::string title) {
         playback_id = playback_id_;
         url_ = std::move(url);
         title_ = std::move(title);
+        device_id_ = std::move(device_id);
+        authorization_ = std::move(authorization);
         error_.clear();
         played_next_sequence_ = 0;
         active_ = true;
@@ -75,6 +103,8 @@ bool BackgroundMusicPlayer::Play(std::string url, std::string title) {
         if (token_ == token) {
             active_ = false;
             loading_ = false;
+            device_id_.clear();
+            authorization_.clear();
             error_ = "cannot create music task";
         }
         audio_service_.SetPlaybackSuppressed(playback_id, true);
@@ -100,6 +130,8 @@ void BackgroundMusicPlayer::Stop() {
         loading_ = false;
         loaded_once_ = false;
         user_paused_ = false;
+        device_id_.clear();
+        authorization_.clear();
         error_.clear();
     }
     if (playback_id != 0) {
@@ -226,23 +258,32 @@ void BackgroundMusicPlayer::WorkerEntry(void* arg) {
 
 void BackgroundMusicPlayer::WorkerTask(uint32_t token, uint32_t playback_id) {
     std::string audio_url;
+    std::string device_id;
+    std::string authorization;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!active_ || token != token_) {
             return;
         }
         audio_url = url_;
+        device_id = device_id_;
+        authorization = authorization_;
     }
 
     uint32_t sequence = 0;
     while (IsCurrent(token)) {
         bool request_ok = false;
+        int terminal_http_status = 0;
         std::string request_error;
         auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
         if (http) {
             http->SetTimeout(kHttpTimeoutMs);
             http->SetHeader("Accept", "audio/ogg, application/ogg");
             http->SetHeader("Accept-Encoding", "identity");
+            if (!authorization.empty()) {
+                http->SetHeader("Device-Id", device_id);
+                http->SetHeader("Authorization", authorization);
+            }
             auto opened = http->Open("GET", audio_url);
             if (opened) {
                 auto status = http->GetStatusCode();
@@ -336,6 +377,10 @@ void BackgroundMusicPlayer::WorkerTask(uint32_t token, uint32_t playback_id) {
                     request_error = status.error().ToString();
                 } else {
                     request_error = "HTTP status " + std::to_string(*status);
+                    if (*status >= 400 && *status < 500 && *status != 408 && *status != 409 &&
+                        *status != 425 && *status != 429) {
+                        terminal_http_status = *status;
+                    }
                 }
             } else {
                 request_error = opened.error().ToString();
@@ -347,6 +392,15 @@ void BackgroundMusicPlayer::WorkerTask(uint32_t token, uint32_t playback_id) {
         }
 
         if (!IsCurrent(token)) {
+            break;
+        }
+        if (terminal_http_status != 0) {
+            // Credentials or the opaque media id were rejected. Do not keep
+            // retrying with stale credentials after logout, mode lock, or
+            // expiry. Transient 408/409/425/429 and server/network errors still
+            // retry above.
+            ESP_LOGW(TAG, "background music stopped after HTTP %d", terminal_http_status);
+            Stop();
             break;
         }
         if (request_ok) {

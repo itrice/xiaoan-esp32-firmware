@@ -132,6 +132,7 @@ public:
     // Thread-safe: the work is scheduled on the main task.
     void PlayNotificationUrl(const std::string& audio_url);
     bool PlayBackgroundMusic(const std::string& url, const std::string& title);
+    bool PlayControlledBackgroundMusic(const std::string& media_id, const std::string& title);
     void StopBackgroundMusic();
     void PauseBackgroundMusic();
     void ResumeBackgroundMusic();

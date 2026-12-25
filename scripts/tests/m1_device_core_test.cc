@@ -53,6 +53,7 @@ void Check(bool condition, const char* message) {
 
 void TestOpaqueId() {
     using study_m1::IsOpaqueId;
+    using study_m1::IsMediaId;
     Check(IsOpaqueId("page_0001"), "underscore opaque id");
     Check(IsOpaqueId("aud-12345678"), "hyphen opaque id");
     Check(!IsOpaqueId("short"), "too short");
@@ -60,12 +61,20 @@ void TestOpaqueId() {
     Check(!IsOpaqueId("page.0000001"), "dot is not opaque id syntax");
     Check(!IsOpaqueId("page_000000 1"), "space");
     Check(!IsOpaqueId(std::string(129, 'a')), "too long");
+    Check(IsMediaId("med_0123456789abcdef0123456789abcdef"), "valid shared music id");
+    Check(!IsMediaId("med_0123456789ABCDEF0123456789abcdef"), "uppercase hex rejected");
+    Check(!IsMediaId("med_0123456789abcdef0123456789abcde"), "short media id rejected");
+    Check(!IsMediaId("med_0123456789abcdef0123456789abcdef0"), "long media id rejected");
+    Check(!IsMediaId("med_0123456789abcdef0123456789abcde/"), "media id path rejected");
+    Check(!IsMediaId("aud_0123456789abcdef0123456789abcdef"), "non-media prefix rejected");
 }
 
 void TestAgentUrls() {
     using study_m1::IsAgentAudioUrl;
+    using study_m1::IsAgentMediaUrl;
     using study_m1::IsAgentOriginUrl;
     const std::string origin = "http://192.168.1.66:18100";
+    const std::string media_id = "med_0123456789abcdef0123456789abcdef";
     Check(IsAgentOriginUrl(origin + "/device/v1/pages/page_0001", origin + "/"),
           "agent page URL with trailing configured slash");
     Check(!IsAgentOriginUrl("http://192.168.1.66:18100.evil/x", origin),
@@ -79,6 +88,37 @@ void TestAgentUrls() {
     Check(!IsAgentAudioUrl(origin + "/music/pomodoro/a.ogg", origin), "non-audio route");
     Check(!IsAgentAudioUrl(origin + "/device/v1/audio/../pages/page_0001?rate=normal", origin),
           "path traversal audio id");
+    Check(IsAgentMediaUrl(origin + "/device/v1/media/" + media_id, origin + "/"),
+          "controlled Agent media URL");
+    Check(!IsAgentMediaUrl(origin + "/device/v1/media/" + media_id + "?url=x", origin),
+          "media URL query rejected");
+    Check(!IsAgentMediaUrl(origin + "/device/v1/media/" + media_id + "/", origin),
+          "media URL suffix rejected");
+    Check(!IsAgentMediaUrl(origin + "/device/v1/media/../pages/page_0001", origin),
+          "media URL traversal rejected");
+    Check(!IsAgentMediaUrl("http://192.168.1.66:18100.evil/device/v1/media/" + media_id,
+                           origin),
+          "media URL origin suffix confusion rejected");
+    Check(!IsAgentMediaUrl("http://192.168.1.66:18101/device/v1/media/" + media_id, origin),
+          "media URL different port rejected");
+    Check(!IsAgentMediaUrl("https://192.168.1.66:18100/device/v1/media/" + media_id, origin),
+          "media URL different scheme rejected");
+    Check(!IsAgentMediaUrl("http://192.168.1.66:18100/music/pomodoro/" + media_id, origin),
+          "non-media Agent route rejected");
+}
+
+void TestStudyModeLock() {
+    using study_m1::ShouldKeepStudyModeLock;
+    Check(ShouldKeepStudyModeLock(false, "active"), "active status enters study lock");
+    Check(ShouldKeepStudyModeLock(false, "paused"), "paused status enters study lock");
+    Check(ShouldKeepStudyModeLock(false, "awaiting_response"),
+          "awaiting response enters study lock");
+    Check(ShouldKeepStudyModeLock(true, "completed"), "completion keeps study lock");
+    Check(ShouldKeepStudyModeLock(true, "abandoned"), "abort keeps study lock");
+    Check(ShouldKeepStudyModeLock(true, "expired"), "expiry keeps study lock");
+    Check(ShouldKeepStudyModeLock(true, ""), "empty status keeps study lock");
+    Check(ShouldKeepStudyModeLock(true, "unknown"), "unknown status keeps study lock");
+    Check(!ShouldKeepStudyModeLock(false, "completed"), "terminal status cannot create lock");
 }
 
 void TestSha256() {
@@ -400,6 +440,7 @@ void TestPersistentPageCache() {
 int main() {
     TestOpaqueId();
     TestAgentUrls();
+    TestStudyModeLock();
     TestSha256();
     TestPageClassification();
     TestEventQueue();
