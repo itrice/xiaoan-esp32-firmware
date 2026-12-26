@@ -43,9 +43,12 @@ StudyController（main/study/）
    - `board.StartNetwork()` 异步联网。
 3. `Application::Run()`：主任务进入事件循环，处理事件位（网络、唤醒词、VAD、
    状态变化、schedule 队列、播放排空等）。
-4. 激活完成进入 `idle`：`HandleActivationDoneEvent()` 播放成功提示音，再用
-   `esp_random()` 从 `OGG_WELCOME / OGG_WELCOME_2 / OGG_WELCOME_3` 随机选一段
-   本地问候；zh-CN 的三段音频都嵌入固件，不依赖服务端 TTS。
+4. M1 启动进入 `idle` 时按三状态选择一次性问候：未绑定跳过需凭据的 OTA/WebSocket，
+   显示二维码并播 `OGG_WELCOME_UNBOUND`；已绑定连接 Agent 失败播
+   `OGG_WELCOME_OFFLINE`；连接成功后发送一次 `startup` 请求，由 Agent 生成含时段、
+   时间、日期和天气的 TTS。认证连接成功但在 `tts/start` 前关闭，或 15 秒内未收到
+   `tts/start` 时，用 `OGG_WELCOME` 做本地兼容兜底而不误报离线；重连不重复问候。
+   非 M1 板型仍使用三段本地随机问候。
 
 **线程约定**（`AGENTS.md` 硬规则）：
 

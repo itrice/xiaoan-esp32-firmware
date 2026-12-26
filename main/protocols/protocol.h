@@ -72,6 +72,7 @@ public:
     virtual void SendStopListening();
     virtual void SendAbortSpeaking(AbortReason reason);
     virtual void SendMcpMessage(const std::string& message);
+    bool SendStartupGreetingRequest();
     // Raw JSON line for device-specific extensions (e.g. study key presses).
     void SendProtocolJson(const std::string& json) { SendText(json); }
 
