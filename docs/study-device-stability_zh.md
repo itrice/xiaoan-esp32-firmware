@@ -1,5 +1,12 @@
 # 学习助手固件稳定性记录（Cache error / 重启）
 
+> **2026-12-17 更新**：下文“放弃 MultiNet、换回 WakeNet”记录了 12 月中旬为
+> 稳定性的决定；随后目标板改为 GPIO47/21/1 并移除 RX 自动重启，用户又明确
+> 要求「你好小布」唤醒，因此 `study-epaper-75-simplex` 临时重新使用 MultiNet。
+> 实测启动可加载 `mn7_cn`，但 `After AFE create` 的 `minimal sram=7,784 B`，
+> 内存/CPU 风险没有消失。此处仅记录历史排查；当前路线与验收门槛见
+> `ProjectDocuments/design/wake-word-design.md`。
+
 本文记录 `study-tft-18` 固件在连续对话时反复重启的完整排查过程、根因、已做的修改，
 以及和官方 xiaozhi 固件的配置差异。结论性的东西放在最前面。
 

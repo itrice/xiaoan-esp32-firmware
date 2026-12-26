@@ -12,7 +12,9 @@
 
 param(
     [string]$Language = 'zh-CN',
-    [string]$WakeWord = 'nihaoxiaozhi',
+    [string]$WakeWord = 'wn9_nihaoxiaoan_tts2',
+    [string]$CustomWakeWord = 'ni hao xiao bu',
+    [string]$CustomWakeWordDisplay = '你好小安',
     [string]$OutDir = 'dist',
     [string[]]$Only = @()
 )
@@ -42,8 +44,24 @@ foreach ($board in $boards) {
     Write-Host "=== $($board.Name)  ($($board.Note))" -ForegroundColor Cyan
 
     $started = Get-Date
-    & python (Join-Path $PSScriptRoot 'build.py') $board.Dir --name $board.Name `
-        --language $Language --wake-word $WakeWord
+    $boardWakeWord = if ($PSBoundParameters.ContainsKey('WakeWord') -or -not $board.ContainsKey('WakeWord')) {
+        $WakeWord
+    } else {
+        $board.WakeWord
+    }
+    $buildArgs = @(
+        $board.Dir,
+        '--name', $board.Name,
+        '--language', $Language,
+        '--wake-word', $boardWakeWord
+    )
+    if ($boardWakeWord -eq 'custom') {
+        $buildArgs += @(
+            '--custom-wake-word', $CustomWakeWord,
+            '--custom-wake-word-display', $CustomWakeWordDisplay
+        )
+    }
+    & python (Join-Path $PSScriptRoot 'build.py') @buildArgs
 
     $merged = Join-Path (Get-Location) 'build\merged-binary.bin'
     if (-not (Test-Path $merged) -or (Get-Item $merged).LastWriteTime -lt $started) {

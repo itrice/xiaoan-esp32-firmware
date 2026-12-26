@@ -218,11 +218,14 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
 int NoAudioCodec::Write(const int16_t* data, int samples) {
     std::lock_guard<std::mutex> lock(data_if_mutex_);
     std::vector<int32_t> buffer(samples);
+    int32_t peak = 0;
 
     // output_volume_: 0-100
     // volume_factor_: 0-65536
     int32_t volume_factor = pow(double(output_volume_) / 100.0, 2) * 65536;
     for (int i = 0; i < samples; i++) {
+        const int32_t value = data[i];
+        peak = std::max(peak, value >= 0 ? value : -value);
         int64_t temp = int64_t(data[i]) * volume_factor; // 使用 int64_t 进行乘法运算
         if (temp > INT32_MAX) {
             buffer[i] = INT32_MAX;
@@ -235,6 +238,13 @@ int NoAudioCodec::Write(const int16_t* data, int samples) {
 
     size_t bytes_written;
     ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, buffer.data(), samples * sizeof(int32_t), &bytes_written, portMAX_DELAY));
+    static uint32_t write_count = 0;
+    const uint32_t current = ++write_count;
+    if (current <= 3 || current % 500 == 0) {
+        ESP_LOGI(TAG, "TX #%lu samples=%d bytes=%u volume=%d peak=%d",
+                 static_cast<unsigned long>(current), samples,
+                 static_cast<unsigned>(bytes_written), output_volume_, peak);
+    }
     return bytes_written / sizeof(int32_t);
 }
 
@@ -248,9 +258,24 @@ int NoAudioCodec::Read(int16_t* dest, int samples) {
     }
 
     samples = bytes_read / sizeof(int32_t);
+    const float gain = input_gain_;
+    // INMP441 boards can carry a slowly varying DC offset. Remove it with a
+    // low-cut filter before AFE/WakeNet; keeping the offset destroys wake-word
+    // features even when spoken speech is clearly present in the waveform.
+    constexpr float kDcHighPassAlpha = 0.005f;
+    static float input_dc_offset = 0.0f;
     for (int i = 0; i < samples; i++) {
-        int32_t value = bit32_buffer[i] >> 12;
-        dest[i] = (value > INT16_MAX) ? INT16_MAX : (value < -INT16_MAX) ? -INT16_MAX : (int16_t)value;
+        int64_t value = bit32_buffer[i] >> 12;
+        if (gain > 0.0f) {
+            value = static_cast<int64_t>(value * gain);
+        }
+        const float sample =
+            static_cast<float>(value > INT32_MAX ? INT32_MAX : value < INT32_MIN ? INT32_MIN : value);
+        input_dc_offset += (sample - input_dc_offset) * kDcHighPassAlpha;
+        const float filtered = sample - input_dc_offset;
+        dest[i] = (filtered > INT16_MAX)
+                      ? INT16_MAX
+                      : (filtered < -INT16_MAX) ? -INT16_MAX : static_cast<int16_t>(filtered);
     }
     return samples;
 }

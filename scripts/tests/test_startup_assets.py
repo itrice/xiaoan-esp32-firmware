@@ -31,6 +31,7 @@ class StartupAssetsTests(unittest.TestCase):
         ))
         platform = r'''
             #include <cassert>
+            #include <atomic>
             #include <cstdint>
             #include <cstdio>
             #include <functional>
@@ -131,6 +132,12 @@ class StartupAssetsTests(unittest.TestCase):
                 void SetCallbacks(const AudioServiceCallbacks&) {}
             };
             struct NotifyPlayer { void OnPlaybackProgress(unsigned, unsigned) {} };
+            struct BackgroundMusicPlayer {
+                static bool IsMusicPlaybackId(unsigned) { return false; }
+                void OnPlaybackProgress(unsigned, unsigned) {}
+                void ResumeAfterSystem() {}
+                void SuspendForSystem() {}
+            };
             struct StateMachine {
                 template <class T> void AddStateChangeListener(T) {}
             };
@@ -168,6 +175,8 @@ class StartupAssetsTests(unittest.TestCase):
             public:
                 AudioService audio_service_;
                 NotifyPlayer notify_player_;
+                BackgroundMusicPlayer background_music_;
+                std::atomic<bool> local_vad_speaking_{false};
                 StateMachine state_machine_;
                 int event_group_ = 0, clock_timer_handle_ = 0;
                 bool assets_version_checked_ = false;

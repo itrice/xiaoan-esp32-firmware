@@ -5,8 +5,10 @@
     "builds": [
         {
             "name": "study-epaper-75",
+            "default_language": "zh-CN",
+            "default_wake_word": "wn9_nihaoxiaoan_tts2",
             "sdkconfig_append": [
-                "CONFIG_OTA_URL=\"http://192.168.1.66:8003/xiaozhi/ota/\""
+                "CONFIG_OTA_URL=\"http://192.168.1.66:18100/xiaozhi/ota/\""
             ]
         }
     ]

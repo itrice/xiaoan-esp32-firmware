@@ -1,100 +1,72 @@
 # ESP32 连接的服务清单
 
-本文记录设备固件里**所有会发起网络连接的目标**，以及各自在哪里配置。换网络、
-换服务器、排查"为什么连不上"时先看这里。
+旧 `xiaozhi-server` 已下线且不再部署。当前 M1 终端只有一个业务入口类别：
+当前环境选中的 `xiaoan-agent`。
 
 ## 总览
 
-```
-                    ┌──────────────────────────────┐
-   ① 语音链路 ─────▶│ xiaozhi-server               │
-   OTA + WebSocket  │ 192.168.1.66:8003 / :8000    │
-                    └──────────────────────────────┘
-                                 ▲
-                    ESP32-S3（study-tft-18）
-                                 ▼
-                    ┌──────────────────────────────┐
-   ② 学习内容 ─────▶│ 学习后端 (xiaoan-backend, prod) │
-   队列/整页/听写/音频 │ 192.168.1.66:3000           │
-                    └──────────────────────────────┘
+```text
+                  ┌─ prod profile ─▶ xiaoan-agent :18000 ─▶ xiaoan-backend(prod)
+ESP32-S3 终端 ────┤
+                  └─ dev profile  ─▶ xiaoan-agent :18100 ─▶ xiaoan-backend(dev)
 ```
 
-## ① 语音链路：xiaozhi-server
+生产固件编译期固定一个环境。单台实验测试固件可启用默认关闭的
+`CONFIG_STUDY_M1_ENV_SWITCH`，通过本机串口 `env [status|dev|prod]` 在两个
+profile 间切换；任一时刻只连接一个 Agent。完整设计见
+[`study-m1-environment-switching-zh.md`](study-m1-environment-switching-zh.md)。
 
-| 用途 | 地址 | 配置位置 |
-|---|---|---|
-| OTA（启动时取服务端配置） | `http://192.168.1.66:8003/xiaozhi/ota/` | 编译期 `CONFIG_OTA_URL`（`--ota-url` 参数）；运行期 NVS `wifi.ota_url` 优先 |
-| WebSocket（语音通道） | `ws://192.168.1.66:8000/xiaozhi/v1/` | **不是固件写死的**：由 OTA 响应下发，改服务端 `server.websocket` 即可 |
+## ① 设备入口：xiaoan-agent
 
-OTA 响应示例（2026-12-14 实测）：
+| 用途 | prod | dev | 配置位置 |
+|---|---|---|---|
+| Agent 源站 | `http://192.168.1.66:18000` | `http://192.168.1.66:18100` | 编译期 `CONFIG_STUDY_M1_AGENT_ORIGIN` / `CONFIG_STUDY_M1_DEV_AGENT_ORIGIN` |
+| OTA | `<当前 origin>/xiaozhi/ota/` | `<当前 origin>/xiaozhi/ota/` | M1 运行时由当前 Agent origin 生成 |
+| WebSocket | 当前 Agent 响应 OTA 下发 | 当前 Agent 响应 OTA 下发 | 设备使用当前 profile 的 `device_id + device_token` 认证 |
+| 健康检查 | `http://192.168.1.66:18003/healthz` | `http://192.168.1.66:18103/healthz` | 运维检查 |
+| 就绪检查 | `http://192.168.1.66:18003/readyz` | `http://192.168.1.66:18103/readyz` | 运维检查 |
 
-```json
-{"server_time":{"timestamp":1797253102895,"timezone_offset":480},
- "firmware":{"version":"0.1.0","url":""},
- "websocket":{"url":"ws://192.168.1.66:8000/xiaozhi/v1/","token":""}}
-```
+M1 不再使用 `CONFIG_OTA_URL` 决定 OTA 地址。`/xiaozhi/ota/` 和
+`/xiaozhi/v1/` 是该 Agent 保留的小智兼容协议路径，不是旧服务端。
 
-固件版本：学习板的 `config.json` 里写 `"version"`（当前 `0.1.0`），
-`scripts/build.py` 每次构建追加 `yyyymmddHHMM`，例如 `0.1.0.202612101503`。
-设备启动日志打印 `Firmware <BOARD_NAME>/<版本>`，OTA hello 的
-`application.version` 也是这个值；旧固件的 `2.6.0` 不再出现于学习板。
+## ② Agent 代理的学习接口
 
-## ② 学习内容：学习后端
+M1 设备不直连学习后端。页面和听写音频均由当前环境 Agent 代理，并使用该环境
+profile 的设备凭据：
 
-| 用途 | 路径 | 说明 |
-|---|---|---|
-| 错题队列 | `/api/eink/queue?limit=20` | 数学错题 |
-| 整页位图 | `/api/eink/page?id=&mode=question\|answer` | 800×480 1bpp，48000 字节 |
-| 听写队列 | `/api/vocab/dictation?subject=chinese\|english&scope=new\|review` | 语文/英语共用 |
-| 听写音频 | `/api/eink/audio?subject=&id=` | **OGG / Opus / 单声道 / 24 kHz**，设备只支持这个格式 |
-
-基地址：`http://192.168.1.66:3000`
-
-- 编译期默认值：`main/study/study_client.cc` 的 `kDefaultBaseUrl`
-- 运行期覆盖：NVS 命名空间 `study`，键 `base_url`（语音说「把后端地址改成 …」→
-  `self.study.set_backend` 工具）
-
-### 为什么是 3000 这个地址
-
-`:3000` 是 `xiaoan-backend`（prod）后端 Service 的 LoadBalancer，
-由 `deploy/k3s/study-backend/backend-lb-3000-patch.json` 把该 Service 的
-端口暴露到节点 IP。集群重建后要重新应用这个 patch，否则设备内容链路会断。
-
-| 候选 | 结果 |
+| 用途 | 设备侧路径 |
 |---|---|
-| **`http://192.168.1.66:3000`（后端 LoadBalancer）** | ✅ 后端直连，少一跳，已验证队列、整页与音频 |
-| `http://192.168.1.66:3001` | ❌ **dev 数据集**（不同数据、语文听写队列为空），只能用于对照排障，设备不能指这里 |
-| `http://xiaoan-backend-dev.home.arpa` | ❌ 该域名靠 **Windows hosts 文件**解析，ESP32 解析不了 |
-| `http://192.168.1.66:8080`（prod 前端） | ⚠️ 能代理到 prod 后端（实测队列/音频均 200），但多一跳 nginx，没有额外收益 |
+| 不透明页面 | `/device/v1/pages/{page_id}` |
+| 正常速度音频 | `/device/v1/audio/{audio_id}?rate=normal` |
 
-历史方案（已废弃）：曾把 dev 前端/后端 Service 改成 NodePort `30081`/`30082`，
-现均已还原为 `ClusterIP`，端口关闭。
+`page_id` / `audio_id` 绑定当前家庭、孩子、设备和会话，不能替换为任意 URL，
+也不能跨环境复用。
 
-## ③ 服务端插件访问的学习后端（与设备无关）
+## ③ Agent 到学习后端
 
-`get_homework` 插件跑在集群里，走 **ClusterIP**，与设备用的入口是同一个后端：
+prod Agent 在集群内访问 prod 学习后端，dev Agent 访问
+`http://xiaoan-backend.xiaoan-dev.svc.cluster.local:80`。学习会话、事件、页面、
+听写和音频契约由 Agent 与后端维护，设备固件不负责。
 
-| 用途 | 地址 | 配置位置 |
-|---|---|---|
-| 今日作业汇总 | `http://10.43.215.87/api/home/summary` | 插件环境变量 `HOMEWORK_API_BASE` |
-
-> 设备用 `192.168.1.66:3000`，插件用 `10.43.215.87`，两者指向同一个后端，
-> 只是网络位置不同（局域网 vs 集群内）。改后端端口时两处都要动。
-
-## ④ 局域网发现与配网
+## ④ 局域网发现、配网与设备身份
 
 | 用途 | 说明 |
 |---|---|
-| Wi-Fi 配网 | 设备开热点 `Xiaozhi-XXXX`，手机连上后访问 `192.168.4.1` |
-| 不依赖互联网 | 全部为局域网地址，无外网依赖 |
+| Wi-Fi 配网 | 设备热点与 `192.168.4.1`；切换环境不更换 Wi-Fi |
+| 单环境固件身份 | `study_m1.device_id`、`study_m1.device_token` |
+| 双环境测试固件身份 | `study_m1.env` 选择 `dev_*` 或 `prod_*` 设备 ID/token |
+| 缓存隔离标记 | `study_m1.cache_env`，由控制器在完整清理后维护 |
+
+任何 token 都不得写入日志、截图、仓库或脚本输出。
 
 ## 排查顺序
 
-1. `ping 192.168.1.66` → 通不通
-2. 语音问题：看 OTA 是否 200（`curl -X POST :8003/xiaozhi/ota/`），再看 WS 8000
-3. 内容问题：`curl http://192.168.1.66:3000/api/home/summary` 看是否 200
-4. 音频问题：`curl -o t.ogg "http://192.168.1.66:3000/api/eink/audio?subject=chinese&id=1"`
-   → 必须是 OGG 且 `OpusHead` 里 `channels=1`、`rate=24000`。`id` 取自
-   `/api/vocab/dictation` 的 `itemId`，用不存在的 id 会得到
-   `404 AUDIO_ITEM_NOT_FOUND`（属正常响应）。
-5. 串口日志里搜 `Study: study controller ready, backend ...` 确认设备实际用的地址
+1. 串口执行 `env status`，确认 `environment`、`origin` 与 `paired`；屏幕应显示
+   当前 `DEV`/`PROD`（测试固件）。
+2. 访问当前环境的 `18003/18103` 健康与就绪接口。
+3. 检查对应 namespace 的 Agent 日志：
+   - prod：`kubectl --kubeconfig "$HOME\.kube\xiaoan-config" -n xiaoan-prod logs deployment/xiaoan-agent --tail=200`
+   - dev：`kubectl --kubeconfig "$HOME\.kube\xiaoan-config" -n xiaoan-dev logs deployment/xiaoan-agent --tail=200`
+4. 检查串口是否出现当前环境 origin 的 OTA、`device connected`、
+   `Wake word detected` 和 `Listen window elapsed`。
+5. 检查是否误用旧端口 `8000/8003`；M1 只使用 `18000` 或 `18100`。

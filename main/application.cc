@@ -11,9 +11,14 @@
 #include "system_info.h"
 #include "text_glyph_payload.h"
 #include "websocket_protocol.h"
+#if CONFIG_STUDY_M1_CORE
+#include "study/m1_device_config.h"
+#include "study/study_controller.h"
+#endif
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <algorithm>
@@ -22,7 +27,7 @@
 
 #define TAG "Application"
 
-Application::Application() : notify_player_(audio_service_) {
+Application::Application() : notify_player_(audio_service_), background_music_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
 #if CONFIG_USE_DEVICE_AEC && CONFIG_USE_SERVER_AEC
@@ -46,10 +51,41 @@ Application::Application() : notify_player_(audio_service_) {
                                                 .name = "clock_timer",
                                                 .skip_unhandled_events = true};
     esp_timer_create(&clock_timer_args, &clock_timer_handle_);
+
+    esp_timer_create_args_t listen_timer_args = {
+        .callback =
+            [](void* arg) {
+                auto* app = static_cast<Application*>(arg);
+                xEventGroupSetBits(app->event_group_, MAIN_EVENT_LISTEN_TIMEOUT);
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "listen_timeout",
+        .skip_unhandled_events = true,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&listen_timer_args, &listen_timeout_timer_));
+#if CONFIG_STUDY_M1_CORE
+    esp_timer_create_args_t startup_greeting_timer_args = {
+        .callback =
+            [](void* arg) {
+                auto* app = static_cast<Application*>(arg);
+                xEventGroupSetBits(app->event_group_, MAIN_EVENT_STARTUP_GREETING_TIMEOUT);
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "startup_greeting",
+        .skip_unhandled_events = true,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&startup_greeting_timer_args, &startup_greeting_timer_));
+#endif
 }
 
 Application::~Application() {
     notify_player_.Stop();
+    if (listen_timeout_timer_ != nullptr) {
+        esp_timer_stop(listen_timeout_timer_);
+        esp_timer_delete(listen_timeout_timer_);
+    }
     if (clock_timer_handle_ != nullptr) {
         esp_timer_stop(clock_timer_handle_);
         esp_timer_delete(clock_timer_handle_);
@@ -58,10 +94,24 @@ Application::~Application() {
         esp_timer_stop(startup_wake_word_hint_timer_);
         esp_timer_delete(startup_wake_word_hint_timer_);
     }
+    if (startup_greeting_timer_ != nullptr) {
+        esp_timer_stop(startup_greeting_timer_);
+        esp_timer_delete(startup_greeting_timer_);
+    }
     vEventGroupDelete(event_group_);
 }
 
-bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
+bool Application::SetDeviceState(DeviceState state) {
+    const bool changed = state_machine_.TransitionTo(state);
+    if (changed) {
+        if (state == kDeviceStateIdle) {
+            background_music_.ResumeAfterSystem();
+        } else {
+            background_music_.SuspendForSystem();
+        }
+    }
+    return changed;
+}
 
 void Application::Initialize() {
     auto& board = Board::GetInstance();
@@ -91,13 +141,18 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
     };
     callbacks.on_vad_change = [this](bool speaking) {
+        local_vad_speaking_.store(speaking);
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
     callbacks.on_playback_drained = [this]() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
     };
     callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
-        notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
+        if (BackgroundMusicPlayer::IsMusicPlaybackId(playback_id)) {
+            background_music_.OnPlaybackProgress(playback_id, media_position_ms);
+        } else {
+            notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
+        }
     };
     audio_service_.SetCallbacks(callbacks);
 
@@ -205,7 +260,8 @@ void Application::Run() {
         MAIN_EVENT_NETWORK_CONNECTED | MAIN_EVENT_NETWORK_DISCONNECTED | MAIN_EVENT_TOGGLE_CHAT |
         MAIN_EVENT_START_LISTENING | MAIN_EVENT_STOP_LISTENING | MAIN_EVENT_ACTIVATION_DONE |
         MAIN_EVENT_STATE_CHANGED | MAIN_EVENT_PLAYBACK_DRAINED | MAIN_EVENT_STARTUP_HINT_TIMEOUT |
-        MAIN_EVENT_PROTOCOL_PENDING;
+        MAIN_EVENT_PROTOCOL_PENDING | MAIN_EVENT_LISTEN_TIMEOUT |
+        MAIN_EVENT_STARTUP_GREETING_TIMEOUT;
 
     while (true) {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
@@ -229,6 +285,10 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_ACTIVATION_DONE) {
             HandleActivationDoneEvent();
+        }
+
+        if (bits & MAIN_EVENT_STARTUP_GREETING_TIMEOUT) {
+            HandleStartupGreetingTimeout();
         }
 
         if (bits & MAIN_EVENT_STATE_CHANGED) {
@@ -284,8 +344,30 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_VAD_CHANGE) {
             if (GetDeviceState() == kDeviceStateListening) {
+                const bool speaking = local_vad_speaking_.load();
+                ESP_LOGI(TAG, "Local VAD %s", speaking ? "speech" : "silence");
+#if CONFIG_BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
+                // Match Xiaozhi Server's no-voice policy: speech activity
+                // refreshes the idle window, while the server decides when the
+                // spoken command has actually ended.
+                if (speaking && listen_timeout_timer_ != nullptr) {
+                    constexpr uint64_t kNoVoiceFallbackUs = 120ULL * 1000 * 1000;
+                    esp_timer_stop(listen_timeout_timer_);
+                    esp_timer_start_once(listen_timeout_timer_, kNoVoiceFallbackUs);
+                }
+#endif
                 auto led = Board::GetInstance().GetLed();
                 led->OnStateChanged();
+            }
+        }
+
+        if (bits & MAIN_EVENT_LISTEN_TIMEOUT) {
+            if (GetDeviceState() == kDeviceStateListening) {
+                ESP_LOGI(TAG, "No-voice fallback elapsed (120s); finishing audio turn");
+                if (protocol_) {
+                    protocol_->SendStopListening();
+                }
+                SetDeviceState(kDeviceStateIdle);
             }
         }
 
@@ -322,6 +404,24 @@ void Application::HandleNetworkConnectedEvent() {
     auto state = GetDeviceState();
 
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
+#if CONFIG_STUDY_M1_CORE
+        // An unbound M1 terminal is expected to wait on the QR pairing page.
+        // Do not start the authenticated OTA/WebSocket flow without credentials:
+        // it only produces repeated 401 alerts (and the harsh error sound)
+        // until the family approves the pairing claim.
+        study_m1::DeviceConfig config;
+        std::string config_error;
+        if (!study_m1::LoadDeviceConfig(&config, &config_error)) {
+            ESP_LOGI(TAG, "M1 terminal is unbound; skipping OTA activation for QR pairing");
+            SetDeviceState(kDeviceStateActivating);
+            PlayStartupGreetingUnbound();
+            auto display = Board::GetInstance().GetDisplay();
+            display->UpdateStatusBar(true);
+            Board::GetInstance().OnNetworkConnected();
+            return;
+        }
+#endif
+
         // Network is ready, start activation
         SetDeviceState(kDeviceStateActivating);
         if (activation_task_handle_ != nullptr) {
@@ -368,6 +468,14 @@ void Application::HandleActivationDoneEvent() {
     SystemInfo::PrintHeapStats();
     SetDeviceState(kDeviceStateIdle);
 
+#if CONFIG_STUDY_M1_CORE
+    // A parsed OTA response with a missing or invalid epoch is passed as zero
+    // so the study worker revokes persisted trust. A transport failure alone
+    // must not erase a previously verified offline page.
+    if (ota_->HasServerConfig()) {
+        StudyController::GetInstance().ApplyM1CacheEpoch(ota_->GetCacheEpoch());
+    }
+#endif
     has_server_time_ = ota_->HasServerTime();
 
     // Protocol start may have already raised MAIN_EVENT_ERROR. Do not replace
@@ -376,7 +484,14 @@ void Application::HandleActivationDoneEvent() {
     const bool has_error = !last_error_message_.empty();
     if (!startup_completed_) {
         startup_completed_ = true;
+#if CONFIG_STUDY_M1_CORE
+        // The dynamic greeting starts only after the authenticated WebSocket
+        // handshake succeeds. If the server is unreachable, the fallback is
+        // played once instead.
+        pending_startup_wake_word_hint_ = false;
+#else
         pending_startup_wake_word_hint_ = !has_error;
+#endif
     }
     if (!has_error) {
         auto display = Board::GetInstance().GetDisplay();
@@ -390,12 +505,180 @@ void Application::HandleActivationDoneEvent() {
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
 
+#if CONFIG_STUDY_M1_CORE
+    // A bound M1 terminal always attempts the authenticated channel after
+    // activation. OTA or asset errors must not suppress the online greeting
+    // or prevent the offline fallback from being selected.
+    Schedule([this]() { StartStartupGreetingChannel(); });
+#else
     if (!has_error) {
-        Schedule([this]() {
-            // Play the success sound to indicate the device is ready
-            audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
-        });
+        Schedule([this]() { PlayStartupGreeting(); });
     }
+#endif
+}
+
+void Application::PlayStartupGreeting() {
+    // The device is ready: play the completion chime followed by the embedded
+    // welcome greeting. Both sounds are local assets, so the greeting works
+    // without a live chat session (including while waiting for QR pairing).
+    audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
+    static const std::string_view kStartupGreetings[] = {
+        Lang::Sounds::OGG_WELCOME,
+#if CONFIG_LANGUAGE_ZH_CN
+        Lang::Sounds::OGG_WELCOME_2,
+        Lang::Sounds::OGG_WELCOME_3,
+#endif
+    };
+    constexpr size_t kStartupGreetingCount =
+        sizeof(kStartupGreetings) / sizeof(kStartupGreetings[0]);
+    audio_service_.PlaySound(kStartupGreetings[esp_random() % kStartupGreetingCount]);
+}
+
+void Application::PlayStartupGreetingUnbound() {
+#if CONFIG_STUDY_M1_CORE
+    Schedule([this]() { PlayStartupGreetingUnboundNow(); });
+#endif
+}
+
+void Application::PlayStartupGreetingOffline() {
+#if CONFIG_STUDY_M1_CORE
+    Schedule([this]() { PlayStartupGreetingOfflineNow(); });
+#endif
+}
+
+void Application::PlayStartupGreetingUnboundNow() {
+#if CONFIG_LANGUAGE_ZH_CN
+    PlayStartupGreetingLocal(Lang::Sounds::OGG_WELCOME_UNBOUND, false);
+#else
+    PlayStartupGreetingLocal(Lang::Sounds::OGG_WELCOME, false);
+#endif
+}
+
+void Application::PlayStartupGreetingOfflineNow() {
+#if CONFIG_LANGUAGE_ZH_CN
+    PlayStartupGreetingLocal(Lang::Sounds::OGG_WELCOME_OFFLINE, true);
+#else
+    PlayStartupGreetingLocal(Lang::Sounds::OGG_WELCOME, true);
+#endif
+}
+
+void Application::PlayStartupGreetingLocal(const std::string_view& sound, bool allow_fallback) {
+#if CONFIG_STUDY_M1_CORE
+    if (startup_greeting_stage_ == StartupGreetingStage::kComplete) {
+        return;
+    }
+    if (!allow_fallback && startup_greeting_stage_ != StartupGreetingStage::kPending) {
+        return;
+    }
+    if (startup_greeting_timer_ != nullptr) {
+        esp_timer_stop(startup_greeting_timer_);
+    }
+    startup_greeting_stage_ = StartupGreetingStage::kComplete;
+    startup_greeting_fallback_active_.store(false);
+    last_error_message_.clear();
+    ESP_LOGI(TAG, "Startup greeting fallback=%s", allow_fallback ? "offline" : "unbound");
+    audio_service_.PlaySound(sound);
+#else
+    (void)sound;
+    (void)allow_fallback;
+#endif
+}
+
+void Application::PlayStartupGreetingCompatibilityNow() {
+#if CONFIG_STUDY_M1_CORE
+    if (startup_greeting_stage_ != StartupGreetingStage::kAwaitingServer) {
+        return;
+    }
+    if (startup_greeting_timer_ != nullptr) {
+        esp_timer_stop(startup_greeting_timer_);
+    }
+    startup_greeting_stage_ = StartupGreetingStage::kComplete;
+    startup_greeting_fallback_active_.store(false);
+    last_error_message_.clear();
+    ESP_LOGI(TAG, "Playing compatibility fallback for an older Agent or TTS failure");
+    audio_service_.PlaySound(Lang::Sounds::OGG_WELCOME);
+#endif
+}
+
+void Application::StartStartupGreetingChannel() {
+#if CONFIG_STUDY_M1_CORE
+    if (startup_greeting_stage_ != StartupGreetingStage::kPending) {
+        return;
+    }
+    startup_greeting_stage_ = StartupGreetingStage::kConnecting;
+    startup_greeting_fallback_active_.store(true);
+
+    if (protocol_ == nullptr || !SetDeviceState(kDeviceStateConnecting)) {
+        ESP_LOGW(TAG, "Startup greeting cannot open the protocol channel");
+        SetDeviceState(kDeviceStateIdle);
+        PlayStartupGreetingOfflineNow();
+        return;
+    }
+
+    ESP_LOGI(TAG, "Opening authenticated server channel for startup greeting");
+    if (!protocol_->OpenAudioChannel()) {
+        protocol_->CloseAudioChannel();
+        SetDeviceState(kDeviceStateIdle);
+        ESP_LOGW(TAG, "Startup server connection failed; playing offline greeting");
+        last_error_message_.clear();
+        PlayStartupGreetingOfflineNow();
+        return;
+    }
+    last_error_message_.clear();
+
+    // "connecting" cannot transition directly to "speaking" in the device
+    // state machine. Return to idle before requesting the server-generated
+    // greeting; the subsequent tts/start moves idle -> speaking.
+    if (!SetDeviceState(kDeviceStateIdle)) {
+        protocol_->CloseAudioChannel();
+        ESP_LOGW(TAG, "Startup greeting could not return to idle");
+        PlayStartupGreetingOfflineNow();
+        return;
+    }
+
+    startup_greeting_stage_ = StartupGreetingStage::kAwaitingServer;
+    if (startup_greeting_timer_ != nullptr) {
+        constexpr uint64_t kStartupGreetingTimeoutUs = 15ULL * 1000 * 1000;
+        esp_err_t timer_error =
+            esp_timer_start_once(startup_greeting_timer_, kStartupGreetingTimeoutUs);
+        if (timer_error != ESP_OK) {
+            ESP_LOGW(TAG, "Could not arm startup greeting timeout: %s",
+                     esp_err_to_name(timer_error));
+        }
+    }
+    if (!protocol_->SendStartupGreetingRequest()) {
+        protocol_->CloseAudioChannel();
+        ESP_LOGW(TAG, "Startup greeting request failed; playing offline greeting");
+        last_error_message_.clear();
+        PlayStartupGreetingOfflineNow();
+        return;
+    }
+    ESP_LOGI(TAG, "Startup greeting requested from authenticated Agent");
+#endif
+}
+
+void Application::HandleStartupGreetingTimeout() {
+#if CONFIG_STUDY_M1_CORE
+    if (startup_greeting_stage_ != StartupGreetingStage::kAwaitingServer ||
+        startup_greeting_response_received_.load()) {
+        return;
+    }
+    if (protocol_ == nullptr || !protocol_->IsAudioChannelOpened()) {
+        // The close callback owns the offline fallback for an already closed
+        // channel.
+        return;
+    }
+
+    ESP_LOGW(TAG, "Authenticated channel did not send the startup greeting in 15 seconds");
+    protocol_->CloseAudioChannel();
+    if (GetDeviceState() != kDeviceStateIdle) {
+        SetDeviceState(kDeviceStateIdle);
+    }
+    // The connection itself succeeded, so do not claim the network is down.
+    // Use the embedded welcome only as a compatibility fallback for an older
+    // Agent or a TTS failure while keeping wake-word operation available.
+    PlayStartupGreetingCompatibilityNow();
+#endif
 }
 
 void Application::ActivationTask() {
@@ -483,9 +766,15 @@ void Application::CheckAssetsVersion() {
 }
 
 void Application::CheckNewVersion() {
+#if CONFIG_STUDY_M1_CORE
+    // Startup must fail fast. A bound terminal still attempts the authenticated
+    // WebSocket below; one unreachable OTA endpoint must not trigger ten
+    // repeating alerts or delay the offline greeting by minutes.
+#else
     const int MAX_RETRY = 10;
     int retry_count = 0;
     int retry_delay = 10;  // Initial retry delay in seconds
+#endif
 
     auto& board = Board::GetInstance();
     while (true) {
@@ -494,6 +783,10 @@ void Application::CheckNewVersion() {
 
         auto check = ota_->CheckVersion();
         if (!check) {
+#if CONFIG_STUDY_M1_CORE
+            ESP_LOGW(TAG, "OTA check failed during M1 startup; continuing to WebSocket");
+            return;
+#else
             retry_count++;
             if (retry_count >= MAX_RETRY) {
                 ESP_LOGE(TAG, "Too many retries, exit version check");
@@ -529,9 +822,12 @@ void Application::CheckNewVersion() {
             }
             retry_delay *= 2;  // Double the retry delay
             continue;
+#endif
         }
+#if !CONFIG_STUDY_M1_CORE
         retry_count = 0;
         retry_delay = 10;  // Reset retry delay
+#endif
 
         if (ota_->HasNewVersion()) {
             if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
@@ -578,6 +874,11 @@ void Application::InitializeProtocol() {
 
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
 
+#if CONFIG_STUDY_M1_CORE
+    // The M1 surface has a single transport: authenticated WebSocket to the
+    // configured Agent origin. Never fall back to MQTT after an OTA failure.
+    protocol_ = std::make_unique<WebsocketProtocol>();
+#else
     if (ota_->HasMqttConfig()) {
         protocol_ = std::make_unique<MqttProtocol>();
     } else if (ota_->HasWebsocketConfig()) {
@@ -586,22 +887,36 @@ void Application::InitializeProtocol() {
         ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
         protocol_ = std::make_unique<MqttProtocol>();
     }
+#endif
 
     protocol_->OnConnected([this]() { DismissAlert(); });
 
     protocol_->OnNetworkError([this](const std::string& message) {
+#if CONFIG_STUDY_M1_CORE
+        if (startup_greeting_fallback_active_.load()) {
+            ESP_LOGW(TAG, "Startup protocol error handled by offline greeting");
+            return;
+        }
+#endif
         last_error_message_ = message;
         xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+        // TTS packets can arrive immediately after the asynchronous "tts start"
+        // state transition is scheduled. Keep the receive window open from the
+        // transport callback so these packets are not dropped while the device
+        // is still in the listening state.
+        if (GetDeviceState() == kDeviceStateSpeaking || server_tts_stream_open_.load()) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
 
     protocol_->OnAudioChannelOpened([this, codec, &board]() {
         board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+#if CONFIG_STUDY_M1_CORE
+        StudyController::GetInstance().OnM1ChannelOpened();
+#endif
         if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
             ESP_LOGW(TAG,
                      "Server sample rate %d does not match device output sample rate %d, "
@@ -611,15 +926,32 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
+        server_tts_stream_open_.store(false);
+#if CONFIG_STUDY_M1_CORE
+        if (startup_greeting_timer_ != nullptr) {
+            esp_timer_stop(startup_greeting_timer_);
+        }
+#endif
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
             SetDeviceState(kDeviceStateIdle);
+#if CONFIG_STUDY_M1_CORE
+            if (startup_greeting_stage_ == StartupGreetingStage::kAwaitingServer &&
+                !startup_greeting_response_received_.load()) {
+                ESP_LOGW(TAG,
+                         "Server closed before startup greeting; playing compatibility fallback");
+                PlayStartupGreetingCompatibilityNow();
+            }
+#endif
         });
     });
 
     protocol_->OnIncomingJson([this, display](const cJSON* root) {
+#if CONFIG_STUDY_M1_CORE
+        StudyController::GetInstance().OnM1ProtocolJson(root);
+#endif
         // Parse JSON data
         auto type = cJSON_GetObjectItem(root, "type");
         if (!cJSON_IsString(type)) {
@@ -665,11 +997,31 @@ void Application::InitializeProtocol() {
                 return;
             }
             if (strcmp(state->valuestring, "start") == 0) {
+                // Reset stale frames before opening the receive window. The
+                // state-change handler must not reset again: the Agent sends
+                // the first Opus packets immediately after tts/start, and a
+                // deferred reset would discard them.
+                startup_greeting_response_received_.store(true);
+#if CONFIG_STUDY_M1_CORE
+                if (startup_greeting_timer_ != nullptr) {
+                    esp_timer_stop(startup_greeting_timer_);
+                }
+#endif
+                audio_service_.ResetDecoder();
+                server_tts_stream_open_.store(true);
                 Schedule([this]() {
                     aborted_ = false;
+#if CONFIG_STUDY_M1_CORE
+                    if (startup_greeting_stage_ == StartupGreetingStage::kAwaitingServer) {
+                        startup_greeting_stage_ = StartupGreetingStage::kComplete;
+                        startup_greeting_fallback_active_.store(false);
+                        ESP_LOGI(TAG, "Online startup greeting received from Agent");
+                    }
+#endif
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
+                server_tts_stream_open_.store(false);
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
@@ -820,6 +1172,11 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 
 void Application::HandleToggleChatEvent() {
+    if (sleep_mode_.load()) {
+        ESP_LOGI(TAG, "Ignoring chat toggle while in sleep mode");
+        return;
+    }
+
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -884,6 +1241,11 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 }
 
 void Application::HandleStartListeningEvent() {
+    if (sleep_mode_.load()) {
+        ESP_LOGI(TAG, "Ignoring start-listening while in sleep mode");
+        return;
+    }
+
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -944,6 +1306,20 @@ void Application::HandleWakeWordDetectedEvent() {
     auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
+
+    if (sleep_mode_.exchange(false)) {
+        ESP_LOGI(TAG, "Leaving sleep mode on wake word: %s", wake_word.c_str());
+        if (state == kDeviceStateIdle) {
+            BeginWakeWordInvoke(wake_word);
+        } else {
+            // Sleep normally leaves the device idle, but recover defensively if
+            // a stale state transition raced with the wake-word callback.
+            SetDeviceState(kDeviceStateIdle);
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.EnableWakeWordDetection(true);
+        }
+        return;
+    }
 
     if (state == kDeviceStateIdle) {
         BeginWakeWordInvoke(wake_word);
@@ -1037,6 +1413,9 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
+    if (listen_timeout_timer_ != nullptr && new_state != kDeviceStateListening) {
+        esp_timer_stop(listen_timeout_timer_);
+    }
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
@@ -1093,7 +1472,9 @@ void Application::HandleStateChangedEvent() {
                 // Only AFE wake word can be detected in speaking mode
                 audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             }
-            audio_service_.ResetDecoder();
+            // Server TTS resets the decoder in the tts/start receive callback
+            // before opening the packet window. Resetting again here discards
+            // the first Opus packets that arrive immediately after tts/start.
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
@@ -1126,16 +1507,28 @@ void Application::ShowStartupWakeWordHint() {
         return;
     }
 
-    const auto wake_words = audio_service_.GetWakeWords();
     std::string words;
-    for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
-        if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
-            continue;
+    // The configured phrase belongs to a specific model. A replacement assets
+    // package can load a different one, and the hint must not advertise a
+    // phrase the device no longer answers to.
+    const bool display_name_matches_model =
+        CONFIG_WAKE_WORD_MODEL_ID[0] == '\0' ||
+        audio_service_.GetWakeWordModelName() == CONFIG_WAKE_WORD_MODEL_ID;
+    if (CONFIG_WAKE_WORD_DISPLAY_NAME[0] != '\0' && display_name_matches_model) {
+        // A human-readable phrase configured at build time. The words parsed
+        // from the model metadata are internal identifiers for recent models.
+        words = CONFIG_WAKE_WORD_DISPLAY_NAME;
+    } else {
+        const auto wake_words = audio_service_.GetWakeWords();
+        for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
+            if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
+                continue;
+            }
+            if (!words.empty()) {
+                words += " / ";
+            }
+            words += *it;
         }
-        if (!words.empty()) {
-            words += " / ";
-        }
-        words += *it;
     }
     if (words.empty()) {
         ESP_LOGW(TAG, "Startup wake word hint skipped: no available wake words");
@@ -1187,9 +1580,26 @@ void Application::StartListeningAudio() {
 
     // Send the start listening command
     protocol_->SendStartListening(listening_mode_);
+    ESP_LOGI(TAG, "Listen start mode=%s",
+             listening_mode_ == kListeningModeManualStop
+                 ? "manual"
+                 : (listening_mode_ == kListeningModeRealtime ? "realtime" : "auto"));
     audio_service_.EnableVoiceProcessing(true);
 
     ConfigureWakeWordForListening();
+
+#if CONFIG_BOARD_TYPE_STUDY_EPAPER_75_SIMPLEX
+    // Xiaozhi's smooth auto-stop comes from server-side Silero VAD: command
+    // audio ends after about 200 ms of silence, without waiting for a device
+    // timer. This board's timer is only the upstream-style 120 s no-voice
+    // safety fallback. Local speech activity refreshes it and the Agent's VAD
+    // finalizes ordinary commands as soon as the user stops speaking.
+    constexpr uint64_t kNoVoiceFallbackUs = 120ULL * 1000 * 1000;
+    if (listen_timeout_timer_ != nullptr) {
+        esp_timer_stop(listen_timeout_timer_);
+        esp_timer_start_once(listen_timeout_timer_, kNoVoiceFallbackUs);
+    }
+#endif
 
     // Play popup sound after ResetDecoder (in EnableVoiceProcessing) has been called
     if (play_popup_on_listening_) {
@@ -1215,7 +1625,98 @@ void Application::PlayNotificationUrl(const std::string& audio_url) {
     Schedule([this, audio_url]() { StartNotification(audio_url, {}); });
 }
 
+bool Application::PlayBackgroundMusic(const std::string& url, const std::string& title) {
+#if CONFIG_STUDY_M1_CORE
+    (void)url;
+    (void)title;
+    return false;
+#else
+    return background_music_.Play(url, title);
+#endif
+}
+
+bool Application::PlayControlledBackgroundMusic(const std::string& media_id,
+                                                const std::string& title) {
+#if CONFIG_STUDY_M1_CORE
+    if (StudyController::GetInstance().IsStudyModeActive()) {
+        return false;
+    }
+    if (!study_m1::IsMediaId(media_id)) {
+        return false;
+    }
+    study_m1::DeviceConfig config;
+    std::string error;
+    if (!study_m1::LoadDeviceConfig(&config, &error)) {
+        ESP_LOGW(TAG, "controlled music rejected: %s", error.c_str());
+        return false;
+    }
+    const std::string url = StudyClient::GetInstance().M1MediaUrl(media_id);
+    if (url.empty() || !study_m1::IsAgentMediaUrl(url, config.agent_origin)) {
+        ESP_LOGW(TAG, "controlled music URL is outside the allowed Agent media route");
+        return false;
+    }
+    return background_music_.PlayWithAuth(url, title, config.device_id,
+                                          "Bearer " + config.device_token);
+#else
+    (void)media_id;
+    (void)title;
+    return false;
+#endif
+}
+
+void Application::StopBackgroundMusic() { background_music_.Stop(); }
+
+void Application::PauseBackgroundMusic() { background_music_.Pause(); }
+
+void Application::ResumeBackgroundMusic() {
+#if CONFIG_STUDY_M1_CORE
+    if (StudyController::GetInstance().IsStudyModeActive()) {
+        return;
+    }
+#endif
+    background_music_.Resume();
+}
+
+std::string Application::DescribeBackgroundMusic() const {
+    const auto status = background_music_.GetStatus();
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "state", status.state.c_str());
+    cJSON_AddStringToObject(root, "title", status.title.c_str());
+#if !CONFIG_STUDY_M1_CORE
+    cJSON_AddStringToObject(root, "url", status.url.c_str());
+#endif
+    cJSON_AddStringToObject(root, "error", status.error.c_str());
+    CJsonStringUniquePtr json(cJSON_PrintUnformatted(root));
+    cJSON_Delete(root);
+    return json ? std::string(json.get()) : "{}";
+}
+
+void Application::FinishVoiceCommand() {
+    Schedule([this]() {
+        if (GetDeviceState() != kDeviceStateListening) {
+            return;
+        }
+        if (protocol_) {
+            protocol_->SendStopListening();
+        }
+        SetDeviceState(kDeviceStateIdle);
+    });
+}
+
 void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
+#if CONFIG_STUDY_M1_CORE
+    if (GetDeviceState() == kDeviceStateSpeaking) {
+        AbortSpeaking(kAbortReasonNone);
+        audio_service_.ResetDecoder();
+        SetDeviceState(kDeviceStateIdle);
+    } else if (GetDeviceState() == kDeviceStateListening) {
+        if (protocol_) {
+            protocol_->SendStopListening();
+        }
+        audio_service_.ResetDecoder();
+        SetDeviceState(kDeviceStateIdle);
+    }
+#endif
     if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
         ESP_LOGW(TAG, "Ignoring notify message while device is busy");
         return;
@@ -1279,6 +1780,21 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
     ESP_LOGI(TAG, "Notification playback %lu %s", static_cast<unsigned long>(playback_id),
              success ? "completed" : "failed");
     StopNotification();
+#if CONFIG_STUDY_M1_CORE
+    if (success && GetDeviceState() == kDeviceStateIdle) {
+        // Resume with the same auto-stop mode as a normal wake-word turn.
+        // StartListening() is the physical/manual path and would send
+        // "mode=manual", preventing server-side VAD from ending commands.
+        const ListeningMode mode = GetDefaultListeningMode();
+        ESP_LOGI(TAG, "Dictation playback finished; resume listening mode=%s",
+                 mode == kListeningModeAutoStop ? "auto" : "realtime");
+        // Re-arm the same ready cue as a wake-word turn. Without it, users
+        // often start "下一个" during the 120 ms microphone warm-up and the
+        // beginning of the short command is lost.
+        play_popup_on_listening_ = true;
+        SetListeningMode(mode);
+    }
+#endif
 }
 
 void Application::Schedule(std::function<void()>&& callback) {
@@ -1292,6 +1808,7 @@ void Application::Schedule(std::function<void()>&& callback) {
 void Application::AbortSpeaking(AbortReason reason) {
     ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
+    server_tts_stream_open_.store(false);
     if (protocol_) {
         protocol_->SendAbortSpeaking(reason);
     }
@@ -1386,6 +1903,12 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
         return;
     }
 
+    // Only the local wake-word detector may leave sleep mode. Programmatic
+    // invocations from buttons or integrations must not wake it accidentally.
+    if (sleep_mode_.load()) {
+        return;
+    }
+
     auto state = GetDeviceState();
 
     if (state == kDeviceStateIdle) {
@@ -1412,6 +1935,46 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
             }
         });
     }
+}
+
+void Application::EnterSleepMode() {
+    // Tool responses are queued on the same main loop as this callback. Defer
+    // closing the audio channel by one loop so the Agent receives the MCP
+    // acknowledgement before the WebSocket is torn down.
+    Schedule([this]() {
+        Schedule([this]() {
+            if (sleep_mode_.exchange(true)) {
+                return;
+            }
+
+            ESP_LOGI(TAG, "Entering quiet sleep mode");
+            background_music_.Stop();
+
+            // Stop any active notification first; its Stop path returns to idle.
+            if (GetDeviceState() == kDeviceStateNotifying) {
+                StopNotification();
+            }
+
+            // Leave speaking/listening/connecting without introducing a new state.
+            // The idle handler disables uplink processing and arms the local wake
+            // detector for the configured wake phrase.
+            SetDeviceState(kDeviceStateIdle);
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.ResetDecoder();
+            while (audio_service_.PopPacketFromSendQueue()) {
+                // Discard uplink audio from the interrupted conversation.
+            }
+
+            // Closing the server channel also resets the server-side session so no
+            // delayed answer can keep arriving while the device is resting.
+            if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                protocol_->CloseAudioChannel();
+            }
+
+            Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+            audio_service_.EnableWakeWordDetection(true);
+        });
+    });
 }
 
 bool Application::CanEnterSleepMode() {
