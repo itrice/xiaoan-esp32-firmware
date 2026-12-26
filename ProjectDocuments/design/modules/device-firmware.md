@@ -32,7 +32,8 @@ StudyController（main/study/）
 
 1. `app_main`：初始化 NVS，取 `Application::GetInstance()`。
 2. `Application::Initialize()`：
-   - 板构造函数已建好 display/codec/按键，并调用
+   - 板构造函数在显示和网络启动前调用 `InitializeDeviceProfiles()`（测试固件
+     双环境时），再建好 display/codec/按键，并调用
      `StudyController::Initialize(&sink)` + `RegisterMcpTools()`；
    - `SetupUI`、打印 `Firmware <board>/<version>`；
    - `AudioService::Initialize/Start`，打印
@@ -42,9 +43,12 @@ StudyController（main/study/）
    - `board.StartNetwork()` 异步联网。
 3. `Application::Run()`：主任务进入事件循环，处理事件位（网络、唤醒词、VAD、
    状态变化、schedule 队列、播放排空等）。
-4. 激活完成进入 `idle`：`HandleActivationDoneEvent()` 播放成功提示音，再用
-   `esp_random()` 从 `OGG_WELCOME / OGG_WELCOME_2 / OGG_WELCOME_3` 随机选一段
-   本地问候；zh-CN 的三段音频都嵌入固件，不依赖服务端 TTS。
+4. M1 启动进入 `idle` 时按三状态选择一次性问候：未绑定跳过需凭据的 OTA/WebSocket，
+   显示二维码并播 `OGG_WELCOME_UNBOUND`；已绑定连接 Agent 失败播
+   `OGG_WELCOME_OFFLINE`；连接成功后发送一次 `startup` 请求，由 Agent 生成含时段、
+   时间、日期和天气的 TTS。认证连接成功但在 `tts/start` 前关闭，或 15 秒内未收到
+   `tts/start` 时，用 `OGG_WELCOME` 做本地兼容兜底而不误报离线；重连不重复问候。
+   非 M1 板型仍使用三段本地随机问候。
 
 **线程约定**（`AGENTS.md` 硬规则）：
 
@@ -132,6 +136,7 @@ idle → upgrading → idle/activating
 | `kStartPomodoro` / `kStopPomodoro` / `kPomodoroTick` | 番茄钟；开始时可带后端曲目 URL/标题，归零或停止时一并停乐；状态条每分钟（局刷）或 5 分钟（全刷）更新 |
 | `kStudyShowPage` | 服务端给定 URL → 拉 48,000 字节 → 刷屏（带 ETag/304） |
 | `kStudyStatusText` | 状态条短文本（`CN 3/25`、`M 2/5 A`），空串清除 |
+| `kApplyTextScale` | 校验并持久化五档字号；切换时清除旧字号页面缓存并刷新当前学习页 |
 | 听写本地命令（`kDictation*`） | 设备端听写会话；当前未注册为 MCP 工具 |
 
 命令消息用固定大小结构体过队列，`text` 内联 257 字节——队列按字节拷贝，
@@ -148,6 +153,7 @@ idle → upgrading → idle/activating
 | `self.study.status_text` | 状态条短文本 | 最长 32 |
 | `self.study.set_mode` | 写入/解除学习模式锁 | `active=true` 立即停止音乐和番茄钟；只有 `false` 可解锁 |
 | `self.study.status` | 返回“聊天模式/学习模式锁定中”与学习状态 | 非阻塞快照，供 Agent 重启/重连恢复模式 |
+| `self.screen.set_text_scale` | 设置五档学习页字号并刷新当前页 | 持久化到 `display/text_scale`；切换前清除旧字号页面缓存 |
 | `self.pomodoro.start/pause/resume/stop` | 番茄钟确定性控制 | 学习锁期间拒绝 start/resume；pause 不改变剩余时间 |
 | `self.music.next` | 按不透明 `media_id` 播放共享音乐 | 只接受 `med_`+32 位小写十六进制；同源 `/device/v1/media/{id}` 且携带 `Device-Id`/`Authorization` |
 | `self.music.pause/resume/stop` | 暂停/继续/停止共享音乐 | 学习锁期间拒绝 resume；stop 不结束番茄钟 |
@@ -179,20 +185,31 @@ idle → upgrading → idle/activating
 | `self.device.enter_sleep` | 进入静音待命：停通知/解码、清队列、关语音通道，保持本地唤醒 | 通用 MCP 工具；服务端静音闸门直接调用 |
 
 服务端看到的完整清单还包含通用工具（`self.get_device_status`、
-`self.audio_speaker.set_volume`、`self.device.enter_sleep` 等）。数量以启动时
+`self.audio_speaker.set_volume`、`self.device.enter_sleep` 等）；本板
+`self.get_device_status` 的 `screen` 对象增加 `text_scale`，音量允许 0%～100%。
+数量以启动时
 `LogToolInventory` 和实际 `tools/list` 为准；音乐相关新增 5 个 `self.music.*`
 工具。
+
+字号控制与持久缓存：
+
+- 合法值为 `xsmall / small / default / large / xlarge`，默认 `default`，保存在
+  NVS `display/text_scale`，重启后继续使用；
+- 字号变化时先清除 `study_data` 中的页面缓存，再保存新字号并重新请求当前页，
+  避免断网或异常重启后把旧字号帧当作新字号显示；
+- 页面请求通过 `?text_scale=` 交给 Agent/后端重渲染；后端缓存、ETag 均按字号隔离，
+  放不下时回退到可读字号或明确拒绝，不截断内容。
 
 ### 5.3 静音待命控制
 
 ```text
-服务端 ASR：「小布，安静」
+服务端 ASR：「小安，安静」
   → MCP self.device.enter_sleep {}
   → Application::EnterSleepMode()（Schedule 到主任务）
   → sleep_mode_ = true；回 idle；停止通知/解码并清上下行队列
   → CloseAudioChannel()；LOW_POWER；EnableWakeWordDetection(true)
 
-本地 MultiNet：「你好小布」
+本地 MultiNet：「你好小安」
   → HandleWakeWordDetectedEvent()
   → sleep_mode_ = false → BeginWakeWordInvoke() → 重连并开始聆听
 ```
@@ -208,11 +225,39 @@ idle → upgrading → idle/activating
 它和服务端 ASR 文本走同一个闸门，因此学习模式未开启时会被同样拒绝。
 墨水屏两块板只有 BOOT 键（配网/切对话），翻页靠语音。
 
+### 5.5 测试固件 dev / prod 双环境
+
+`study-s3-epaper75-simplex` 的当前测试配置启用
+`CONFIG_STUDY_M1_ENV_SWITCH=y`，用于单台实验终端在 `prod`
+（`192.168.1.66:18000`）和 `dev`（`192.168.1.66:18100`）间切换。该能力默认
+关闭，只供开发验证，不是学生功能，也不允许语音、MCP 或模型修改环境。
+
+- `m1_device_config.h` 在 `study_m1` NVS 分别保存 `env`、两个 origin、两个
+  `device_id/token` 和 `cache_env`；旧固定 key 首次升级迁入 prod profile；
+- `StudyController::Initialize()` 在加载缓存前比较 `env` 与 `cache_env`。失配时
+  先撤销持久 `cache_epoch`、清事件 outbox 和页面缓存，全部成功后才写新标记；
+  清理失败保持不可信，下次启动继续 fail-closed；
+- 当前运行环境在启动时固定；串口切换只写下一启动环境的 `env` 并重启，重启前
+  不切换凭据和业务源站，避免并发请求混用两个环境；
+- 扫码批准只保存当前环境凭据；长按 BOOT 只清当前环境身份和本地 M1 状态，另一
+  环境绑定、Wi-Fi 和 `env` 保持不变；本地状态由下次启动的 fail-closed 清理
+  完成；
+- OTA 地址由当前 Agent origin 生成；页面、音频和 WebSocket 跟随当前环境；
+- 状态条在 `x620..792 / y440..476` 保留区显示 `DEV`/`PROD`，计时器缩为 2 倍
+  字号并右移，电池仍从 `x742` 开始；
+- 目标板注册 UART `env [status|dev|prod]`，状态输出不包含 token；
+  `scripts/switch_study_environment.ps1` 是对应的 Windows 操作入口；
+- 正式生产固件必须关闭 `CONFIG_STUDY_M1_ENV_SWITCH`，不携带 dev origin 或切换
+  命令；测试镜像不得混入生产发布。
+
+完整 NVS 表、切换时序、缓存隔离、生产门禁和真机清单见
+[`docs/study-m1-environment-switching-zh.md`](../../../docs/study-m1-environment-switching-zh.md)。
+
 ## 6. 网络与协议
 
 | 项 | 说明 |
 |---|---|
-| OTA | 启动时 POST `/xiaozhi/ota/`，拿固件版本与 WebSocket 地址；NVS `wifi.ota_url` 优先 |
+| OTA | 启动时 POST 当前 Agent 的 `/xiaozhi/ota/`，拿固件版本与 WebSocket 地址；M1 origin 由环境 profile 决定，非 M1 旧路径才使用 `wifi.ota_url` |
 | WebSocket | `/xiaozhi/v1/`；hello 上报板型、版本、能力（mcp、aec、glyph_push 等） |
 | 上行 | 音频帧、`listen/start|stop`、`abort`、`mcp` 结果、学习按键文本 |
 | 下行 | 音频帧、`stt`、`tts`（start/sentence_start/stop）、`mcp` 请求、`alert`、`system` |
@@ -257,6 +302,7 @@ WebSocket）。
 | 构建链 | `python3 -m unittest discover -s scripts/tests -v` |
 | Agent 网关 | `xiaoan-agent` 的 M1 网关、WebSocket 与假后端测试 |
 | 协议链路 | `xiaoan-agent` 的假设备/协议回归测试 |
+| 终端双环境 | C++ 环境/缓存失配宿主测试、Python 静态契约、ESP-IDF 目标构建；真机切换清单单独验收 |
 | 真机 | 串口日志、`scripts/serial_capture.ps1`、共享盘日志 |
 
 静音待命链路已通过服务端闸门/实时假设备测试与 COM7 启动验证；真机仍需完成

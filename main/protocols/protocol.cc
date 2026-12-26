@@ -110,6 +110,17 @@ void Protocol::SendStopListening() {
     SendText(message);
 }
 
+bool Protocol::SendStartupGreetingRequest() {
+    std::string message;
+    if (session_id_.empty()) {
+        message = "{\"type\":\"startup\",\"state\":\"request\"}";
+    } else {
+        message = "{\"session_id\":\"" + session_id_
+                  + "\",\"type\":\"startup\",\"state\":\"request\"}";
+    }
+    return SendText(message);
+}
+
 void Protocol::SendMcpMessage(const std::string& payload) {
     std::string message =
         "{\"session_id\":\"" + session_id_ + "\",\"type\":\"mcp\",\"payload\":" + payload + "}";

@@ -85,6 +85,23 @@ void StudyController::Initialize(StudyPageSink* sink) {
     }
 
 #if CONFIG_STUDY_M1_CORE
+    bool cache_environment_current = true;
+#if CONFIG_STUDY_M1_ENV_SWITCH
+    const study_m1::DeploymentEnvironment active_environment = study_m1::CurrentEnvironment();
+    cache_environment_current = study_m1::IsCacheEnvironmentCurrent(active_environment);
+    if (!cache_environment_current) {
+        ESP_LOGW(TAG, "M1 environment changed; persistent cache must be revoked");
+    }
+#endif
+    std::string credentials_error;
+    study_m1::DeviceConfig startup_config;
+    const bool startup_credentials_valid =
+        study_m1::LoadDeviceConfig(&startup_config, &credentials_error);
+    if (!startup_credentials_valid) {
+        ESP_LOGW(TAG, "M1 credentials unavailable; persistent cache must be revoked");
+    }
+    const bool persistent_state_trusted = cache_environment_current && startup_credentials_valid;
+
     std::string persistence_error;
     m1_store_ =
         study_m1::CreateEspNvsPartitionBlobStore("study_data", "study_m1", &persistence_error);
@@ -105,7 +122,10 @@ void StudyController::Initialize(StudyPageSink* sink) {
             ESP_LOGW(TAG, "M1 cache epoch restore failed: %s", persistence_error.c_str());
         } else {
             m1_cache_epoch_ = epoch;
-            m1_cache_trusted_ = epoch > 0;
+            m1_cache_trusted_ = epoch > 0 && persistent_state_trusted;
+            if (!persistent_state_trusted) {
+                m1_cache_epoch_ = 0;
+            }
             if (!persistence_error.empty()) {
                 ESP_LOGW(TAG, "%s", persistence_error.c_str());
             }
@@ -114,15 +134,30 @@ void StudyController::Initialize(StudyPageSink* sink) {
             // Fail closed after a corrupt/revoked epoch or an interrupted
             // cleanup: discard any carried-over outbox/cache before the worker
             // can use them, then keep the epoch absent for the next boot.
+            bool cleared = true;
             if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
                 ESP_LOGW(TAG, "M1 unusable cache epoch could not be revoked");
+                cleared = false;
             }
             if (!m1_events_.Clear()) {
                 ESP_LOGW(TAG, "M1 untrusted event outbox could not be cleared");
+                cleared = false;
             }
             if (!m1_page_cache_.Clear()) {
                 ESP_LOGW(TAG, "M1 untrusted page cache could not be cleared");
+                cleared = false;
             }
+#if CONFIG_STUDY_M1_ENV_SWITCH
+            if (cleared && !cache_environment_current) {
+                // Keep the previous marker when cleanup fails so the next boot
+                // retries the revocation instead of trusting stale state.
+                study_m1::SaveCacheEnvironment(active_environment);
+                ESP_LOGI(TAG, "M1 persistent cache reset for environment %.*s",
+                         static_cast<int>(
+                             study_m1::DeploymentEnvironmentName(active_environment).size()),
+                         study_m1::DeploymentEnvironmentName(active_environment).data());
+            }
+#endif
         }
     }
 #endif
@@ -231,9 +266,14 @@ void StudyController::M1PairingTaskEntry(void* arg) {
                 continue;
             }
             if (polled == 1) {
-                Settings settings("study_m1", true);
-                settings.SetString("device_id", device_id);
-                settings.SetString("device_token", device_token);
+                if (!study_m1::SaveCurrentEnvironmentCredentials(device_id, device_token, &error)) {
+                    ESP_LOGE(TAG, "M1 pairing credentials could not be saved: %s", error.c_str());
+                    if (controller->sink_ != nullptr) {
+                        controller->sink_->ShowStatus("pairing save failed");
+                    }
+                    recreate = true;
+                    break;
+                }
                 ESP_LOGI(TAG, "M1 pairing complete; credentials saved, restarting");
                 if (controller->sink_ != nullptr) {
                     controller->sink_->ShowStatus("binding complete");
@@ -256,6 +296,20 @@ void StudyController::M1PairingTaskEntry(void* arg) {
 
 void StudyController::RegisterMcpTools() {
     auto& server = McpServer::GetInstance();
+
+    server.AddTool(
+        "self.screen.set_text_scale",
+        "Set the learning-page text size and refresh the current learning page.",
+        PropertyList({Property("text_scale", kPropertyTypeString).SetMaxLength(8)}),
+        [](const PropertyList& properties) -> ToolResult {
+            display_text::TextScale scale;
+            if (!display_text::Parse(
+                    properties["text_scale"].value<std::string>(), &scale)) {
+                return std::unexpected(std::string("invalid text_scale"));
+            }
+            StudyController::GetInstance().SetTextScaleFromServer(scale);
+            return std::string("ok");
+        });
 
 #if CONFIG_STUDY_M1_CORE
     server.AddTool("self.study.show_page", "Show the current opaque learning page.",
@@ -573,6 +627,10 @@ void StudyController::ResumePomodoro() {
 
 void StudyController::StopPomodoro() { Enqueue(Command::kStopPomodoro); }
 
+void StudyController::SetTextScaleFromServer(display_text::TextScale scale) {
+    Enqueue(Command::kApplyTextScale, static_cast<int>(scale));
+}
+
 void StudyController::StartDictation(const std::string& subject, const std::string& scope) {
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -789,11 +847,8 @@ bool StudyController::EstablishM1CacheEpoch(uint64_t cache_epoch) {
     return true;
 }
 
-void StudyController::ClearM1Authorization() {
-    Settings settings("study_m1", true);
-    settings.EraseKey("device_id");
-    settings.EraseKey("device_token");
-
+void StudyController::ResetM1Authorization() {
+    study_m1::ClearCurrentEnvironmentCredentials();
     m1_cache_trusted_ = false;
     m1_cache_epoch_ = 0;
     if (!study_m1::ClearPersistedCacheEpoch(m1_store_.get())) {
@@ -817,6 +872,10 @@ void StudyController::ClearM1Authorization() {
     }
     m1_home_etag_.clear();
     ClearM1Page(false);
+}
+
+void StudyController::ClearM1Authorization() {
+    ResetM1Authorization();
     EnsureM1Pairing();
 }
 
@@ -1408,6 +1467,40 @@ void StudyController::Handle(CommandMessage& message) {
             break;
         }
 
+        case Command::kApplyTextScale: {
+            const auto scale = static_cast<display_text::TextScale>(value);
+            const bool scale_changed = display_text::Load() != scale;
+            if (scale_changed) {
+#if CONFIG_STUDY_M1_CORE
+                // The persistent page cache stores pixels, not the text scale.
+                // Drop it before persisting the new scale so an offline reboot
+                // cannot present an old-size frame as the newly selected size.
+                if (!m1_page_cache_.Clear()) {
+                    m1_cache_trusted_ = false;
+                    ESP_LOGW(TAG, "text scale changed but page cache could not be cleared");
+                    break;
+                }
+#endif
+                display_text::Store(scale);
+            }
+            bool refresh_queued = false;
+#if CONFIG_STUDY_M1_CORE
+            if (!m1_page_id_.empty()) {
+                m1_page_etag_.clear();
+                EnqueueText(Command::kM1ShowPage, m1_page_id_);
+                refresh_queued = true;
+            }
+#endif
+            if (!refresh_queued && !server_page_url_.empty()) {
+                server_page_etag_.clear();
+                EnqueueText(Command::kStudyShowPage, server_page_url_);
+                refresh_queued = true;
+            }
+            ESP_LOGI(TAG, "text scale set to %s%s", display_text::Name(scale),
+                     refresh_queued ? ", current page refresh queued" : "");
+            break;
+        }
+
 #if CONFIG_STUDY_M1_CORE
         case Command::kM1ApplyCacheEpoch: {
             const uint64_t previous_epoch = m1_cache_epoch_;
@@ -1419,7 +1512,13 @@ void StudyController::Handle(CommandMessage& message) {
                 }
                 break;
             }
-            if (!was_trusted || previous_epoch != message.value64) {
+            // Revoking an unavailable cache epoch must clear persistent
+            // offline data, but must not erase an ephemeral page such as the
+            // home dashboard that may have arrived before OTA activation.
+            const bool epoch_changed =
+                was_trusted &&
+                (message.value64 == 0 || previous_epoch != message.value64);
+            if (epoch_changed && !m1_page_id_.empty()) {
                 ClearM1Page(false);
             }
             break;
@@ -1470,7 +1569,8 @@ void StudyController::Handle(CommandMessage& message) {
             M1PageResponseMetadata response_metadata;
             std::string error;
             const int result = StudyClient::GetInstance().FetchM1Page(
-                page_id, conditional_etag, frame_, response_metadata, error);
+                page_id, conditional_etag, frame_, response_metadata, error,
+                display_text::Name(display_text::Load()));
             if (result == 1) {
                 const uint64_t now = CurrentUnixTimeSeconds();
                 const bool expiration_invalid =

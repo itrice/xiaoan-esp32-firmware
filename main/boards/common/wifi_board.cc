@@ -21,6 +21,9 @@
 #ifdef CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
 #include "blufi.h"
 #endif
+#if CONFIG_STUDY_M1_CORE
+#include "study/m1_device_config.h"
+#endif
 
 static const char *TAG = "WifiBoard";
 
@@ -183,12 +186,33 @@ void WifiBoard::StartWifiConfigMode() {
         hint += Lang::Strings::ACCESS_VIA_BROWSER;
         hint += wifi_manager.GetApWebUrl();
 
+#if CONFIG_STUDY_M1_CORE
+        study_m1::DeviceConfig config;
+        const bool m1_unbound = !study_m1::LoadDeviceConfig(&config);
+        auto& app = Application::GetInstance();
+        app.Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear");
+        if (m1_unbound) {
+            app.PlayStartupGreetingUnbound();
+        } else {
+            app.PlayStartupGreetingOffline();
+        }
+#else
         Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear", Lang::Sounds::OGG_WIFICONFIG);
+#endif
     });
 #elif CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
     auto &blufi = Blufi::GetInstance();
     // initialize esp-blufi protocol
     blufi.init();
+#if CONFIG_STUDY_M1_CORE
+    study_m1::DeviceConfig config;
+    const bool m1_unbound = !study_m1::LoadDeviceConfig(&config);
+    if (m1_unbound) {
+        Application::GetInstance().PlayStartupGreetingUnbound();
+    } else {
+        Application::GetInstance().PlayStartupGreetingOffline();
+    }
+#endif
 #endif
 }
 
@@ -317,6 +341,7 @@ std::string WifiBoard::GetDeviceStatusJson() {
             cJSON_AddStringToObject(screen, "theme", theme->name().c_str());
         }
     }
+    AddDisplayStatus(screen);
     cJSON_AddItemToObject(root, "screen", screen);
 
     // Battery

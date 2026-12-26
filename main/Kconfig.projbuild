@@ -723,7 +723,9 @@ config STUDY_M1_CORE
         idempotent device.event messages, and the configured Agent origin are
         enabled. Legacy queue, answer and arbitrary URL tools are excluded.
         Device credentials are provisioned into NVS namespace "study_m1":
-        agent_origin, device_id and device_token.
+        agent_origin, device_id and device_token. When the test environment
+        switch is enabled, credentials and origins are split into dev_* and
+        prod_* profiles instead.
 
 config STUDY_M1_AGENT_ORIGIN
     string "Build-time M1 Agent origin"
@@ -733,6 +735,26 @@ config STUDY_M1_AGENT_ORIGIN
         Authoritative Agent origin compiled into the M1 firmware, for example
         http://192.168.1.66:18000. When set, older dev origins saved in NVS are
         migrated to this value while device credentials are preserved.
+
+config STUDY_M1_ENV_SWITCH
+    bool "Enable dev/prod environment switching on test M1 firmware"
+    depends on STUDY_M1_CORE
+    default n
+    help
+        Store separate dev and prod Agent origins and device credentials in
+        the study_m1 NVS namespace, expose the serial command
+        "env [status|dev|prod]", and show DEV/PROD in the e-paper status strip.
+        Switching environments revokes cache_epoch and clears the persistent
+        outbox and page cache before the next environment is used. Keep this
+        disabled in production firmware.
+
+config STUDY_M1_DEV_AGENT_ORIGIN
+    string "Build-time M1 dev Agent origin"
+    depends on STUDY_M1_CORE && STUDY_M1_ENV_SWITCH
+    default "http://192.168.1.66:18100"
+    help
+        Authoritative dev-environment Agent origin used by test firmware.
+        The production origin continues to come from STUDY_M1_AGENT_ORIGIN.
 
 config RESPEAKER_I2S_EXTERNAL_CLOCK_48K
     bool "ReSpeaker: XMOS supplies 48 kHz I2S clocks"

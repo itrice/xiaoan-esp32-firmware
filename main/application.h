@@ -41,11 +41,19 @@
 #define MAIN_EVENT_STARTUP_HINT_TIMEOUT (1 << 14)
 #define MAIN_EVENT_PROTOCOL_PENDING (1 << 15)
 #define MAIN_EVENT_LISTEN_TIMEOUT (1 << 16)
+#define MAIN_EVENT_STARTUP_GREETING_TIMEOUT (1 << 17)
 
 enum AecMode {
     kAecOff,
     kAecOnDeviceSide,
     kAecOnServerSide,
+};
+
+enum class StartupGreetingStage : uint8_t {
+    kPending,
+    kConnecting,
+    kAwaitingServer,
+    kComplete,
 };
 
 class Application {
@@ -128,6 +136,11 @@ public:
     void SetAecMode(AecMode mode);
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
+    // M1 startup greetings are selected once per boot by the startup state
+    // below: unbound QR prompt, server-generated online greeting, or the
+    // deterministic offline fallback.
+    void PlayStartupGreetingUnbound();
+    void PlayStartupGreetingOffline();
     // Stream an OGG/Opus file from a URL through the notification player.
     // Thread-safe: the work is scheduled on the main task.
     void PlayNotificationUrl(const std::string& audio_url);
@@ -159,6 +172,7 @@ private:
     EventGroupHandle_t event_group_ = nullptr;
     esp_timer_handle_t clock_timer_handle_ = nullptr;
     esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
+    esp_timer_handle_t startup_greeting_timer_ = nullptr;
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
     AecMode aec_mode_ = kAecOff;
@@ -174,14 +188,16 @@ private:
 
     bool has_server_time_ = false;
     bool startup_completed_ = false;
+    StartupGreetingStage startup_greeting_stage_ = StartupGreetingStage::kPending;
     bool pending_startup_wake_word_hint_ = false;
-    bool pending_startup_listening_ = false;
     bool aborted_ = false;
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     std::atomic<bool> sleep_mode_{false};
     std::atomic<bool> server_tts_stream_open_{false};
+    std::atomic<bool> startup_greeting_fallback_active_{false};
+    std::atomic<bool> startup_greeting_response_received_{false};
     std::atomic<bool> local_vad_speaking_{false};
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
@@ -196,6 +212,13 @@ private:
     void HandleNetworkConnectedEvent();
     void HandleNetworkDisconnectedEvent();
     void HandleActivationDoneEvent();
+    void PlayStartupGreeting();
+    void PlayStartupGreetingUnboundNow();
+    void PlayStartupGreetingOfflineNow();
+    void PlayStartupGreetingLocal(const std::string_view& sound, bool allow_fallback);
+    void PlayStartupGreetingCompatibilityNow();
+    void StartStartupGreetingChannel();
+    void HandleStartupGreetingTimeout();
     void HandleWakeWordDetectedEvent();
     void ContinueOpenAudioChannel(ListeningMode mode);
     void BeginWakeWordInvoke(const std::string& wake_word);

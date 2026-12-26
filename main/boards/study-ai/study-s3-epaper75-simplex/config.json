@@ -11,7 +11,9 @@
             "sdkconfig_append": [
                 "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/16m_study.csv\"",
                 "CONFIG_OTA_URL=\"http://192.168.1.66:18000/xiaozhi/ota/\"",
+                "CONFIG_STUDY_M1_ENV_SWITCH=y",
                 "CONFIG_STUDY_M1_AGENT_ORIGIN=\"http://192.168.1.66:18000\"",
+                "CONFIG_STUDY_M1_DEV_AGENT_ORIGIN=\"http://192.168.1.66:18100\"",
                 "CONFIG_STUDY_M1_CORE=y",
                 "CONFIG_ESP_TASK_WDT_PANIC=y"
             ]

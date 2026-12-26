@@ -99,7 +99,8 @@ public:
     //  -5 = transient service unavailable (429/5xx)
     // Only result 1 permits a new page to reach the panel.
     int FetchM1Page(const std::string& page_id, const std::string& etag, uint8_t* frame,
-                    M1PageResponseMetadata& response_metadata, std::string& error);
+                    M1PageResponseMetadata& response_metadata, std::string& error,
+                    const std::string& text_scale = "default");
     // Server-rendered home dashboard, proxied by Agent with device auth.
     int FetchM1Home(const std::string& etag, uint8_t* frame, std::string& response_etag,
                     std::string& error);
