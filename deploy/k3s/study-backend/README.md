@@ -45,6 +45,6 @@ curl.exe -s -o t.ogg "http://192.168.1.66:3000/api/eink/audio?subject=chinese&id
    而已有的 NodePort（32252/32275/31552）正常——最后改成给**已有** Service
    换类型才生效。现均已还原，端口关闭。
 2. **dev 后端需要重启**才能加载新路由（`node src/server.js` 没有热重载）：
-   `kubectl rollout restart deploy/student-study-ai-agent -n student-study-ai-agent-dev`
-3. 用 Host 头（`Host: student-study-ai-agent-frontend-dev.home.arpa`）也能直达
+   `kubectl rollout restart deploy/xiaoan-backend -n xiaoan-dev`
+3. 用 Host 头（`Host: xiaoan-backend-dev.home.arpa`）也能直达
    dev，但设备播放音频用的是固定 HTTP 客户端、加不了自定义头，所以必须有直连端口。
