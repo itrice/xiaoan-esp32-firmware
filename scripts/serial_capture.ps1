@@ -54,6 +54,9 @@ while ((Get-Date) -lt $deadline) {
     $sp = $null
     try {
         $sp = New-Object System.IO.Ports.SerialPort $Port, $Baud, 'None', 8, 'One'
+        # SerialPort defaults to ASCII, which turns every UTF-8 Chinese log
+        # line into '?'. Select UTF-8 before opening the port.
+        $sp.Encoding = [System.Text.Encoding]::UTF8
         $sp.ReadTimeout = 500
         $sp.Open()
         $reconnects++
